@@ -1,0 +1,4 @@
+infrawaves/bins/orchestrator filter=lfs diff=lfs merge=lfs -text
+infrawaves/bins/tosutil filter=lfs diff=lfs merge=lfs -text
+infrawaves/bins/orchestrator !text !filter !merge !diff
+infrawaves/bins/tosutil !text !filter !merge !diff
