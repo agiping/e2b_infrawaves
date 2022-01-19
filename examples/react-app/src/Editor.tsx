@@ -33,7 +33,6 @@ import {
   javascriptLanguage,
 } from '@codemirror/lang-javascript'
 
-
 import './Editor.css';
 
 export interface Props {
