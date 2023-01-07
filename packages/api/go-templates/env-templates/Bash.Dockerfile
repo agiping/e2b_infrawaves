@@ -2,7 +2,8 @@
 # We will have a proper Devbook based image in the future.
 {{ .BaseDockerfile }}
 
-RUN apk update && apk add --no-cache curl bash
+RUN apk update && apk upgrade 
+RUN apk add --no-cache curl bash
 
 WORKDIR code
 
