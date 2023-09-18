@@ -5,11 +5,6 @@
 
 set -euo pipefail
 
-# TODO: Copy or download the specified envd version (this could be a variable)
-# ./envd /usr/bin/envd
-
-
-
 chmod +x /usr/bin/envd
 
 apt-get update
