@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+
+	e2bgrpc "github.com/e2b-dev/infra/packages/shared/pkg/grpc"
 )
 
 var (
@@ -34,7 +36,7 @@ func getConnection() (ClientConnInterface, error) {
 	if host == "" {
 		fmt.Println("Analytics collector not set, using dummy connection")
 
-		return &DummyConn{}, nil
+		return &e2bgrpc.DummyConn{}, nil
 	}
 
 	if strings.HasPrefix(host, "localhost") {
