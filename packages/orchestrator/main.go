@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"github.com/e2b-dev/infra/packages/orchestrator/internal/constants"
 	"log"
 	"net"
 
@@ -14,7 +15,6 @@ import (
 )
 
 const (
-	serviceName = "orchestrator"
 	defaultPort = 5008
 )
 
@@ -35,7 +35,7 @@ func main() {
 	}
 
 	if env.IsProduction() {
-		shutdown := telemetry.InitOTLPExporter(serviceName, "no")
+		shutdown := telemetry.InitOTLPExporter(constants.ServiceName, "no")
 		defer shutdown()
 	}
 
