@@ -24,36 +24,6 @@ resource "google_compute_instance_group_manager" "client_cluster" {
     instance_template = google_compute_instance_template.client.id
   }
 
-  named_port {
-    name = var.docker_reverse_proxy_port.name
-    port = var.docker_reverse_proxy_port.port
-  }
-
-  named_port {
-    name = var.client_proxy_health_port.name
-    port = var.client_proxy_health_port.port
-  }
-
-  named_port {
-    name = var.client_proxy_port.name
-    port = var.client_proxy_port.port
-  }
-
-  named_port {
-    name = var.logs_health_proxy_port.name
-    port = var.logs_health_proxy_port.port
-  }
-
-  named_port {
-    name = var.logs_proxy_port.name
-    port = var.logs_proxy_port.port
-  }
-
-  named_port {
-    name = var.api_port.name
-    port = var.api_port.port
-  }
-
   auto_healing_policies {
     health_check      = google_compute_health_check.nomad_check.id
     initial_delay_sec = 600
