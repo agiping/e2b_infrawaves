@@ -1,3 +1,7 @@
+*        text=auto
+*.go     text      eol=lf
+*.mod    text      eol=lf
+*.sum    text      eol=lf linguist-generated=true
 infrawaves/bins/orchestrator filter=lfs diff=lfs merge=lfs -text
 infrawaves/bins/tosutil filter=lfs diff=lfs merge=lfs -text
 infrawaves/bins/orchestrator !text !filter !merge !diff
