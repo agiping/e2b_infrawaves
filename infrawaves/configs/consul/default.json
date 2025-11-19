@@ -1,0 +1,45 @@
+{
+  "connect": {
+    "enabled": true
+  },
+  "acl": {
+    "enabled": true,
+    "default_policy": "deny",
+    "enable_token_persistence": true,
+    "tokens": {
+      "default": "d0ba2421-2e78-a365-13d7-14110c2e1990"
+    }
+  },
+  "telemetry": {
+    "prometheus_retention_time": "2h",
+    "disable_hostname": true
+  },
+  "limits": {
+    "http_max_conns_per_client": 80
+  },
+  "advertise_addr": "10.128.45.198",
+  "bind_addr": "10.128.45.198",
+  "client_addr": "0.0.0.0",
+  "datacenter": "cn-central1",
+  "node_name": "",
+  "leave_on_terminate": true,
+  "skip_leave_on_interrupt": true,
+  "recursors": [
+    ""
+  ],
+  "retry_join": [
+    "10.128.115.117"
+  ],
+  "server": false,
+  "encrypt": "KnlmMBBQ1UQe2gGDCj2DtJ2X9ZkIxjuj7VhAlE8EzHk=",
+  "autopilot": {
+    "cleanup_dead_servers": true,
+    "last_contact_threshold": "200ms",
+    "max_trailing_logs": 250,
+    "server_stabilization_time": "10s",
+    "redundancy_zone_tag": "az",
+    "disable_upgrade_migration": false,
+    "upgrade_version_tag": ""
+  },
+  "ui": false
+}
