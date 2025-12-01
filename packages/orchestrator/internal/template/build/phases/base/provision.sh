@@ -50,13 +50,6 @@ cat /etc/resolv.conf || echo "/etc/resolv.conf not found"
 echo "---"
 echo "Attributes of /etc/resolv.conf:"
 lsattr /etc/resolv.conf || echo "/etc/resolv.conf not found or lsattr failed"
-echo "---"
-echo "IP address information:"
-ip addr show
-echo "---"
-echo "Routing table:"
-ip route show
-echo "--- End Network Diagnosis ---"
 
 # Install required packages if not already installed
 PACKAGES="systemd systemd-sysv openssh-server sudo chrony linuxptp socat curl ca-certificates"
@@ -75,20 +68,40 @@ if [ -n "$MISSING" ]; then
     echo "Missing packages detected, installing:$MISSING"
 
     # 替换为阿里云镜像源（国内访问快速）
-    # 自动检测 Ubuntu 版本
-    UBUNTU_CODENAME=$(lsb_release -cs 2>/dev/null || grep VERSION_CODENAME /etc/os-release | cut -d= -f2)
-    if [ -n "$UBUNTU_CODENAME" ]; then
-        echo "Replacing Ubuntu sources with Aliyun mirror (China) for $UBUNTU_CODENAME"
-        cat > /etc/apt/sources.list <<EOF
-deb http://mirrors.aliyun.com/ubuntu/ $UBUNTU_CODENAME main restricted universe multiverse
-deb http://mirrors.aliyun.com/ubuntu/ $UBUNTU_CODENAME-updates main restricted universe multiverse
-deb http://mirrors.aliyun.com/ubuntu/ $UBUNTU_CODENAME-backports main restricted universe multiverse
-deb http://mirrors.aliyun.com/ubuntu/ $UBUNTU_CODENAME-security main restricted universe multiverse
-
-
+    # 自动检测系统类型和版本
+    if [ -f /etc/os-release ]; then
+        . /etc/os-release
+        DISTRO_ID="$ID"
+        CODENAME=$(lsb_release -cs 2>/dev/null || echo "$VERSION_CODENAME")
+        if [ -n "$CODENAME" ]; then
+            case "$DISTRO_ID" in
+                ubuntu)
+                    echo "Detected Ubuntu, replacing sources with Aliyun mirror (China) for $CODENAME"
+                    cat > /etc/apt/sources.list <<EOF
+deb http://mirrors.aliyun.com/ubuntu/ $CODENAME main restricted universe multiverse
+deb http://mirrors.aliyun.com/ubuntu/ $CODENAME-updates main restricted universe multiverse
+deb http://mirrors.aliyun.com/ubuntu/ $CODENAME-backports main restricted universe multiverse
+deb http://mirrors.aliyun.com/ubuntu/ $CODENAME-security main restricted universe multiverse
 EOF
+                    ;;
+                debian)
+                    echo "Detected Debian, replacing sources with Aliyun mirror (China) for $CODENAME"
+                    cat > /etc/apt/sources.list <<EOF
+deb http://mirrors.aliyun.com/debian/ $CODENAME main contrib non-free non-free-firmware
+deb http://mirrors.aliyun.com/debian/ $CODENAME-updates main contrib non-free non-free-firmware
+deb http://mirrors.aliyun.com/debian/ $CODENAME-backports main contrib non-free non-free-firmware
+deb http://mirrors.aliyun.com/debian-security/ $CODENAME-security main contrib non-free non-free-firmware
+EOF
+                    ;;
+                *)
+                    echo "Warning: Unsupported distribution '$DISTRO_ID', keeping original sources"
+                    ;;
+            esac
+        else
+            echo "Warning: Could not detect distribution codename, keeping original sources"
+        fi
     else
-        echo "Warning: Could not detect Ubuntu codename, keeping original sources"
+        echo "Warning: /etc/os-release not found, keeping original sources"
     fi
 
     apt-get -q update
@@ -178,4 +191,3 @@ rm -rf /usr/local/bin/provision.sh
 
 # Report successful provisioning
 printf "0" > "{{ .ResultPath }}"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                

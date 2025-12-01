@@ -70,6 +70,7 @@ job "orchestrator-1" {
         REDIS_CLUSTER_URL            = ""
         GRPC_PORT                    = "9090"
         PROXY_PORT                   = "5007"
+        LOG_LEVEL                    = "debug"
         GIN_MODE                     = "release"
         LAUNCH_DARKLY_API_KEY         = ""
         SANDBOX_HYPERLOOP_PROXY_PORT = "5011"
