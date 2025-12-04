@@ -83,12 +83,50 @@ function print_usage {
 }
 
 # Get the value at a specific Instance Metadata path.
+# function get_instance_metadata_value {
+#   local -r path="$1"
+# 
+#  log_info "Looking up Metadata value at $COMPUTE_INSTANCE_METADATA_URL/$path"
+#  curl --silent --show-error --location --header "$GOOGLE_CLOUD_METADATA_REQUEST_HEADER" "$COMPUTE_INSTANCE_METADATA_URL/$path"
+#}
+
+# Get the value at a specific Instance Metadata path.
 function get_instance_metadata_value {
   local -r path="$1"
 
-  log_info "Looking up Metadata value at $COMPUTE_INSTANCE_METADATA_URL/$path"
-  curl --silent --show-error --location --header "$GOOGLE_CLOUD_METADATA_REQUEST_HEADER" "$COMPUTE_INSTANCE_METADATA_URL/$path"
+  log_info "Returning hardcoded value for metadata path: $path"
+
+  # 根据不同的 path 返回不同的硬编码值
+  case "$path" in
+    "instance/network-interfaces/0/ip")
+      # 替换成你的裸金属服务器的内网 IP
+      echo "10.128.115.117"
+      ;;
+    "instance/name")
+      # 替换成你希望这个节点在 Consul 中显示的名字
+      echo "iv-ye7xrn7mdcs6ipmiebh2"
+      ;;
+    "instance/zone")
+      # 替换成你规划的数据中心/区域信息
+      # 格式为 projects/PROJECT_ID/zones/REGION-ZONE
+      echo "projects/e2b/zones/cn-central1-a"
+      ;;
+    "project/project-id")
+      # 替换成你规划的项目ID
+      echo "e2b"
+      ;;
+    "instance/attributes/cluster-size")
+      # 替换成你期望的 Server 节点数量
+      echo "1"
+      ;;
+    *)
+      # 对于其他未知的元数据请求，返回空字符串或一个默认值
+      log_warn "No hardcoded value for path: $path. Returning empty string."
+      echo ""
+      ;;
+  esac
 }
+
 
 # Get the value of the given Custom Metadata Key
 function get_instance_custom_metadata_value {
@@ -189,7 +227,7 @@ function generate_consul_config {
   else
     retry_join_json=$(
       cat <<EOF
-"retry_join": ["provider=gce project_name=$project_id tag_value=$cluster_tag_name"],
+"retry_join": ["10.128.115.117"],
 EOF
     )
   fi
@@ -207,7 +245,8 @@ EOF
   if [[ "$server" == "true" ]]; then
     local cluster_size=""
 
-    cluster_size=$(get_instance_custom_metadata_value "$cluster_size_instance_metadata_key_name")
+    #cluster_size=$(get_instance_custom_metadata_value "$cluster_size_instance_metadata_key_name")
+    cluster_size=1
 
     bootstrap_expect="\"bootstrap_expect\": $cluster_size,"
     ui="true"
@@ -380,7 +419,7 @@ function bootstrap {
       local consul_token="$1"
       log_info "Bootstrapping Consul"
       echo "${consul_token}" >/tmp/consul.token
-      consul acl bootstrap /tmp/consul.token
+      # consul acl bootstrap /tmp/consul.token
       rm /tmp/consul.token
 
       break

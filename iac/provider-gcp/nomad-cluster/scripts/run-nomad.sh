@@ -86,12 +86,46 @@ function assert_not_empty {
 function get_instance_metadata_value {
   local -r path="$1"
 
-  log_info "Looking up Metadata value at $COMPUTE_INSTANCE_METADATA_URL/$path"
-  response=$(curl --silent --show-error --location \
-    --header "$GOOGLE_CLOUD_METADATA_REQUEST_HEADER" \
-    --write-out "%{http_code}" \
-    --output /tmp/metadata.out \
-    "$COMPUTE_INSTANCE_METADATA_URL/$path")
+#  log_info "Looking up Metadata value at $COMPUTE_INSTANCE_METADATA_URL/$path"
+#  response=$(curl --silent --show-error --location \
+#    --header "$GOOGLE_CLOUD_METADATA_REQUEST_HEADER" \
+#    --write-out "%{http_code}" \
+#    --output /tmp/metadata.out \
+#    "$COMPUTE_INSTANCE_METADATA_URL/$path")
+
+  log_info "Returning hardcoded value for metadata path: $path"
+
+  # Simulate a successful response code
+  local response=200
+  
+  # Use a case statement to write the correct hardcoded value to the temp file
+  case "$path" in
+    "instance/network-interfaces/0/ip")
+      # 替换成你的裸金属服务器的内网 IP
+      echo "192.168.1.100" > /tmp/metadata.out
+      ;;
+    "instance/name")
+      # 替换成你希望这个节点在 Nomad 中显示的名字
+      echo "nomad-node-1" > /tmp/metadata.out
+      ;;
+    "instance/zone")
+      # 替换成你规划的数据中心/区域信息
+      # 脚本会从此截取 "us-central1-a" 作为 datacenter，"us-central1" 作为 region
+      echo "projects/my-project/zones/us-central1-a" > /tmp/metadata.out
+      ;;
+    "instance/attributes/job-constraint")
+      # 这是一个可选的自定义元数据，用于调度约束
+      # 如果你不用，可以返回空字符串
+      echo "" > /tmp/metadata.out
+      ;;
+    *)
+      # 对于其他未知的元数据请求，返回空字符串
+      log_warn "No hardcoded value for path: $path. Returning empty string."
+      response=404
+      echo "" > /tmp/metadata.out
+      ;;
+  esac
+
 
   if [ "$response" -eq 200 ]; then
     cat /tmp/metadata.out
@@ -326,7 +360,7 @@ function bootstrap {
   local -r nomad_token="$1"
   log_info "Bootstrapping Nomad"
   echo "$nomad_token" >"/tmp/nomad.token"
-  nomad acl bootstrap /tmp/nomad.token
+  # nomad acl bootstrap /tmp/nomad.token
   rm "/tmp/nomad.token"
 }
 
