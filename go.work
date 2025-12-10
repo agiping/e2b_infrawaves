@@ -10,6 +10,7 @@ use (
 	./packages/local-dev
 	./packages/orchestrator
 	./packages/shared
+	./packages/warmup-service
 
 	./tests/integration
 )
