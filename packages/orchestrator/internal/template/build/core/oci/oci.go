@@ -2,11 +2,14 @@ package oci
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/containers/storage/pkg/archive"
 	"github.com/dustin/go-humanize"
@@ -31,6 +34,8 @@ var tracer = otel.Tracer("github.com/e2b-dev/infra/packages/orchestrator/interna
 const (
 	ToMBShift            = 20
 	tarballExportUpdates = 10
+	maxRetries           = 3
+	retryDelay           = 2 * time.Second
 )
 
 var DefaultPlatform = containerregistry.Platform{
@@ -336,25 +341,7 @@ func createExport(ctx context.Context, logger *zap.Logger, srcImage containerreg
 		// Layers need to be reported in reverse order to maintain the correct layer order for overlayfs
 		layerPaths[len(layers)-i-1] = layerPath
 		eg.Go(func() error {
-			err := os.MkdirAll(layerPath, 0o755)
-			if err != nil {
-				return fmt.Errorf("failed to create directory for layer %d: %w", i, err)
-			}
-
-			rc, err := l.Uncompressed()
-			if err != nil {
-				return fmt.Errorf("failed to get uncompressed layer %d: %w", i, err)
-			}
-			defer rc.Close()
-
-			err = archive.Untar(rc, layerPath, &archive.TarOptions{
-				IgnoreChownErrors: true,
-			})
-			if err != nil {
-				return fmt.Errorf("failed to untar layer %d: %w", i, err)
-			}
-
-			return nil
+			return extractLayerWithRetry(ctx, logger, l, i, layerPath, digest, size)
 		})
 	}
 
@@ -365,4 +352,86 @@ func createExport(ctx context.Context, logger *zap.Logger, srcImage containerreg
 	logger.Info("Layers extracted")
 
 	return layerPaths, nil
+}
+
+// extractLayerWithRetry extracts a single layer with retry logic and better error reporting
+func extractLayerWithRetry(
+	ctx context.Context,
+	logger *zap.Logger,
+	layer containerregistry.Layer,
+	layerIndex int,
+	layerPath string,
+	digest containerregistry.Hash,
+	expectedSize int64,
+) error {
+	var lastErr error
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		if attempt > 0 {
+			logger.Warn(fmt.Sprintf("Retrying extraction of layer %d (attempt %d/%d): %s %s",
+				layerIndex, attempt+1, maxRetries, digest, humanize.Bytes(uint64(expectedSize))),
+				zap.Int("layer.index", layerIndex),
+				zap.String("layer.digest", digest.String()),
+				zap.Int64("layer.size", expectedSize),
+				zap.Int("attempt", attempt+1),
+			)
+			// Clean up failed attempt
+			if err := os.RemoveAll(layerPath); err != nil {
+				logger.Warn("Failed to clean up layer directory before retry", zap.Error(err))
+			}
+			// Wait before retry
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(retryDelay * time.Duration(attempt)):
+				// Exponential backoff
+			}
+		}
+
+		err := os.MkdirAll(layerPath, 0o755)
+		if err != nil {
+			lastErr = fmt.Errorf("failed to create directory for layer %d: %w", layerIndex, err)
+			continue
+		}
+
+		rc, err := layer.Uncompressed()
+		if err != nil {
+			lastErr = fmt.Errorf("failed to get uncompressed layer %d (digest: %s, size: %s): %w",
+				layerIndex, digest, humanize.Bytes(uint64(expectedSize)), err)
+			// Close the reader if it was opened
+			if rc != nil {
+				rc.Close()
+			}
+			continue
+		}
+		defer rc.Close()
+
+		err = archive.Untar(rc, layerPath, &archive.TarOptions{
+			IgnoreChownErrors: true,
+		})
+		if err != nil {
+			// Check if it's an EOF error which might be recoverable
+			if errors.Is(err, io.EOF) || strings.Contains(err.Error(), "unexpected EOF") {
+				lastErr = fmt.Errorf("failed to untar layer %d (digest: %s, size: %s, expected: %s): %w - this may indicate incomplete layer data, will retry",
+					layerIndex, digest, humanize.Bytes(uint64(expectedSize)), humanize.Bytes(uint64(expectedSize)), err)
+				continue
+			}
+			// For other errors, also retry but with different message
+			lastErr = fmt.Errorf("failed to untar layer %d (digest: %s, size: %s): %w",
+				layerIndex, digest, humanize.Bytes(uint64(expectedSize)), err)
+			continue
+		}
+
+		// Success
+		logger.Info(fmt.Sprintf("Successfully extracted layer %d: %s %s",
+			layerIndex, digest, humanize.Bytes(uint64(expectedSize))),
+			zap.Int("layer.index", layerIndex),
+			zap.String("layer.digest", digest.String()),
+			zap.Int64("layer.size", expectedSize),
+		)
+		return nil
+	}
+
+	// All retries failed
+	return fmt.Errorf("failed to extract layer %d after %d attempts (digest: %s, size: %s): %w",
+		layerIndex, maxRetries, digest, humanize.Bytes(uint64(expectedSize)), lastErr)
 }
