@@ -27,12 +27,12 @@ func (o *Orchestrator) KeepAliveFor(ctx context.Context, sandboxID string, durat
 			return sbx, &sandbox.NotFoundError{SandboxID: sandboxID}
 		}
 
-		maxAllowedTTL := getMaxAllowedTTL(now, sbx.StartTime, duration, sbx.MaxInstanceLength)
-		newEndTime := now.Add(maxAllowedTTL)
-
 		if (time.Since(sbx.StartTime)) > sbx.MaxInstanceLength {
 			return sbx, errMaxInstanceLengthExceeded
 		}
+
+		maxAllowedTTL := getMaxAllowedTTL(now, sbx.StartTime, sbx.EndTime, duration, sbx.MaxInstanceLength, allowShorter)
+		newEndTime := now.Add(maxAllowedTTL)
 
 		if !allowShorter && newEndTime.Before(sbx.EndTime) {
 			return sbx, errCannotSetTTL
@@ -71,11 +71,24 @@ func (o *Orchestrator) KeepAliveFor(ctx context.Context, sandboxID string, durat
 	return nil
 }
 
-func getMaxAllowedTTL(now time.Time, startTime time.Time, duration, maxInstanceLength time.Duration) time.Duration {
+func getMaxAllowedTTL(now time.Time, startTime time.Time, currentEndTime time.Time, duration, maxInstanceLength time.Duration, allowShorter bool) time.Duration {
 	timeLeft := maxInstanceLength - now.Sub(startTime)
 	if timeLeft <= 0 {
 		return 0
 	}
 
-	return min(timeLeft, duration)
+	maxAllowedTTL := min(timeLeft, duration)
+
+	// If we're not allowed to shorten, ensure we don't shorten the current EndTime
+	if !allowShorter {
+		currentTTL := currentEndTime.Sub(now)
+		// If the current TTL is longer than the calculated maxAllowedTTL, preserve it
+		if currentTTL > maxAllowedTTL {
+			// Use current TTL if it's within maxInstanceLength, otherwise use timeLeft
+			// This ensures we don't shorten EndTime while still respecting maxInstanceLength
+			return min(timeLeft, currentTTL)
+		}
+	}
+
+	return maxAllowedTTL
 }
