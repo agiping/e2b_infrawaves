@@ -31,8 +31,7 @@ import (
 var tracer = otel.Tracer("github.com/e2b-dev/infra/packages/orchestrator/internal/server")
 
 const (
-	requestTimeout              = 60 * time.Second
-	maxStartingInstancesPerNode = 3
+	requestTimeout = 60 * time.Second
 )
 
 func (s *Server) Create(ctx context.Context, req *orchestrator.SandboxCreateRequest) (*orchestrator.SandboxCreateResponse, error) {

@@ -4,7 +4,6 @@ job "template-manager-system" {
   node_pool  = "default"
   priority = 70
 
-# https://developer.hashicorp.com/nomad/docs/job-specification/update
 
   group "template-manager" {
     constraint {
@@ -67,7 +66,7 @@ job "template-manager-system" {
         AWS_ACCESS_KEY_ID             = "AKLTOWU2NjIzNzA2MTRhNDZhMThhYjNhMTEzMzljODdhY2Y"
         AWS_SECRET_ACCESS_KEY         = "TWpGak9EbG1ZakJoTVRNMU5HWm1NamszTVRCa05URXdPR1ZpWm1Zd01qSQ=="
         OTEL_COLLECTOR_GRPC_ENDPOINT  = "localhost:4317"
-        LOGS_COLLECTOR_ADDRESS        = "http://localhost:8081"
+        LOGS_COLLECTOR_ADDRESS        = "http://localhost:19095"
         ORCHESTRATOR_SERVICES         = "template-manager"
         SHARED_CHUNK_CACHE_PATH       = ""
         CLICKHOUSE_CONNECTION_STRING  = "http://clickhouse.service.consul:8123"

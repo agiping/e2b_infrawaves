@@ -16,10 +16,11 @@ job "logs-collector" {
 
     network {
       port "health" {
-        to = "${logs_health_port_number}"
+        to = "9096"
       }
       port "logs" {
-        to = "${logs_port_number}"
+        # Changed port from 9095 to 19095 to avoid conflict
+        to = "19095"
       }
     }
 
@@ -37,7 +38,7 @@ job "logs-collector" {
         path     = "${logs_health_path}"
         interval = "20s"
         timeout  = "5s"
-        port     = "${logs_health_port_number}"
+        port     = "9096"
       }
     }
 
@@ -46,12 +47,8 @@ job "logs-collector" {
 
       config {
         network_mode = "host"
-        image        = "timberio/vector:0.34.X-alpine"
-
-        ports = [
-          "health",
-          "logs",
-        ]
+        image        = "bp-docker-io-cn-shanghai.cr.volces.com/timberio/vector:0.34.X-alpine"
+        security_opt = ["seccomp=unconfined"]
       }
 
       env {
@@ -61,8 +58,8 @@ job "logs-collector" {
       }
 
       resources {
-        memory_max = 4096
-        memory     = 512
+        memory_max = 8192
+        memory     = 4096
         cpu        = 500
       }
 
@@ -78,11 +75,12 @@ data_dir = "alloc/data/vector/"
 
 [api]
 enabled = true
-address = "0.0.0.0:${logs_health_port_number}"
+address = "0.0.0.0:9096"
 
 [sources.http_server]
 type = "http_server"
-address = "0.0.0.0:${logs_port_number}"
+# Changed port from 9095 to 19095 to avoid conflict
+address = "0.0.0.0:19095"
 encoding = "ndjson"
 path_key = "_path"
 
@@ -171,12 +169,14 @@ del(.internal)
 [sinks.local_loki_logs]
 type = "loki"
 inputs = [ "remove_internal" ]
-endpoint = "http://loki.service.consul:${loki_service_port_number}"
+endpoint = "http://localhost:3100"
 encoding.codec = "json"
 # This is recommended behavior for Loki 2.4.0 and newer and is default in Vector 0.39.0 and newer
 # https://vector.dev/docs/reference/configuration/sinks/loki/#out_of_order_action
 # https://vector.dev/releases/0.39.0/
 out_of_order_action = "accept"
+# Disable the healthcheck to allow Vector to start even if Loki is temporarily unavailable.
+healthcheck.enabled = false
 
 [sinks.local_loki_logs.labels]
 source = "logs-collector"
@@ -187,27 +187,31 @@ buildID = "{{ buildID }}"
 sandboxID = "{{ sandboxID }}"
 category = "{{ category }}"
 
-%{ if grafana_logs_endpoint != " " }
-[sinks.grafana]
-type = "loki"
-inputs = [ "internal_routing.internal" ]
-endpoint = "${grafana_logs_endpoint}"
-encoding.codec = "json"
-auth.strategy = "basic"
-auth.user = "${grafana_logs_user}"
-auth.password = "${grafana_api_key}"
-# This is recommended behavior for Loki 2.4.0 and newer and is default in Vector 0.39.0 and newer
-# https://vector.dev/docs/reference/configuration/sinks/loki/#out_of_order_action
-# https://vector.dev/releases/0.39.0/
-out_of_order_action = "accept"
-
-[sinks.grafana.labels]
-source = "logs-collector"
-service = "{{ service }}"
-teamID = "{{ teamID }}"
-envID = "{{ envID }}"
-sandboxID = "{{ sandboxID }}"
-%{ endif }
+# The entire grafana sink block below is commented out for debugging.
+# %{ if trimspace(grafana_logs_endpoint) != "" && trimspace(grafana_logs_user) != "" && trimspace(grafana_api_key) != "" }
+# [sinks.grafana]
+# type = "loki"
+# inputs = [ "internal_routing.internal" ]
+# endpoint = "${grafana_logs_endpoint}"
+# encoding.codec = "json"
+# auth.strategy = "basic"
+# auth.user = "${grafana_logs_user}"
+# auth.password = "${grafana_api_key}"
+# # This is recommended behavior for Loki 2.4.0 and newer and is default in Vector 0.39.0 and newer
+# # https://vector.dev/docs/reference/configuration/sinks/loki/#out_of_order_action
+# # https://vector.dev/releases/0.39.0/
+# out_of_order_action = "accept"
+#
+# [sinks.grafana.labels]
+# source = "logs-collector"
+# service = "{{ service }}"
+# teamID = "{{ teamID }}"
+# envID = "{{ envID }}"
+# sandboxID = "{{ sandboxID }}"
+# %{ endif }
+# Note: The above variables (grafana_logs_endpoint, grafana_logs_user, grafana_api_key) are
+# passed from Terraform but not used when Grafana sink is disabled. Vector will warn about
+# unused environment variables, but this is expected and safe to ignore.
         EOH
       }
     }

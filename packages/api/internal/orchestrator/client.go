@@ -80,21 +80,52 @@ func (o *Orchestrator) listNomadNodes(ctx context.Context) ([]nodemanager.NomadS
 	_, listSpan := tracer.Start(ctx, "list-nomad-nodes")
 	defer listSpan.End()
 
+	// Query allocations for orchestrator job instead of filtering by NodePool
+	// This ensures we only discover nodes that actually run the orchestrator service
 	options := &nomadapi.QueryOptions{
-		// TODO: Use variable for node pool name ("default")
-		Filter: "Status == \"ready\" and NodePool == \"default\"",
+		// Filter for running orchestrator allocations
+		Filter: `ClientStatus == "running" and JobID contains "orchestrator"`,
+		// Include resources to get network information
+		Params: map[string]string{"resources": "true"},
 	}
-	nomadNodes, _, err := o.nomadClient.Nodes().List(options.WithContext(ctx))
+	allocations, _, err := o.nomadClient.Allocations().List(options.WithContext(ctx))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to list orchestrator allocations: %w", err)
 	}
 
-	result := make([]nodemanager.NomadServiceDiscovery, 0, len(nomadNodes))
-	for _, n := range nomadNodes {
+	// Map to track unique nodes (by node ID) to avoid duplicates
+	nodeMap := make(map[string]*nomadapi.Node)
+	nodeIDs := make([]string, 0)
+
+	// Collect unique node IDs from allocations
+	for _, alloc := range allocations {
+		if alloc.NodeID == "" {
+			continue
+		}
+		if _, exists := nodeMap[alloc.NodeID]; !exists {
+			nodeIDs = append(nodeIDs, alloc.NodeID)
+		}
+	}
+
+	// Fetch node details for all unique nodes
+	for _, nodeID := range nodeIDs {
+		node, _, err := o.nomadClient.Nodes().Info(nodeID, &nomadapi.QueryOptions{})
+		if err != nil {
+			zap.L().Warn("Failed to get node info", zap.String("node_id", nodeID), zap.Error(err))
+			continue
+		}
+		if node.Status == "ready" {
+			nodeMap[nodeID] = node
+		}
+	}
+
+	// Build result from nodes that have orchestrator allocations
+	result := make([]nodemanager.NomadServiceDiscovery, 0, len(nodeMap))
+	for _, node := range nodeMap {
 		result = append(result, nodemanager.NomadServiceDiscovery{
-			NomadNodeShortID:    n.ID[:consts.NodeIDLength],
-			OrchestratorAddress: fmt.Sprintf("%s:%s", n.Address, consts.OrchestratorPort),
-			IPAddress:           n.Address,
+			NomadNodeShortID:    node.ID[:consts.NodeIDLength],
+			OrchestratorAddress: fmt.Sprintf("%s:%s", node.Address, consts.OrchestratorPort),
+			IPAddress:           node.Address,
 		})
 	}
 

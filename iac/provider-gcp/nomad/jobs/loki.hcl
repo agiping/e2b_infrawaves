@@ -1,7 +1,7 @@
 job "loki" {
-  datacenters = ["${gcp_zone}"]
-  type        = "service"
-  node_pool = "${node_pool}"
+  datacenters = ["prod-e2b-dc"]
+  type        = "system"
+  node_pool   = "all"
 
   priority = 75
 
@@ -17,28 +17,20 @@ job "loki" {
 
     network {
       port "loki" {
-        to = "${loki_service_port_number}"
+        to = 3100
       }
-
-      %{ if prevent_colocation }
-      port "scheduling-block" {
-        // This port is used to block scheduling of jobs with the same block on the same node.
-        // We use this to block API and Loki from being scheduled on the same node.
-        static = 40234
-      }
-      %{ endif }
     }
 
     service {
       name = "loki"
-      port = "${loki_service_port_name}"
+      port = "loki"
 
       check {
         type     = "http"
         path     = "/ready"
         interval = "20s"
         timeout  = "2s"
-        port     = "${loki_service_port_number}"
+        port     = "loki"
       }
     }
 
@@ -47,7 +39,8 @@ job "loki" {
 
       config {
         network_mode = "host"
-        image = "grafana/loki:2.9.8"
+        image        = "mp-bp-cn-shanghai.cr.volces.com/e2b/loki:2.9.8"
+
 
         args = [
           "-config.file",
@@ -56,9 +49,9 @@ job "loki" {
       }
 
       resources {
-        memory_max = ${memory_mb * 1.5}
-        memory     = ${memory_mb}
-        cpu        = ${cpu_count * 1000}
+        memory_max = 4096
+        memory     = 2048
+        cpu        = 1000
       }
 
       template {
@@ -66,8 +59,8 @@ job "loki" {
 auth_enabled: false
 
 server:
-  http_listen_port: ${loki_service_port_number}
-  log_level: "warn"
+  http_listen_port: 3100
+  log_level: "info"
   grpc_server_max_recv_msg_size: 104857600  # 100 Mb
   grpc_server_max_send_msg_size: 104857600  # 100 Mb
 
@@ -79,14 +72,13 @@ common:
       store: inmemory
 
 storage_config:
-  gcs:
-    bucket_name: "${loki_bucket_name}"
-    chunk_buffer_size: 2097152  # 2MB
+  filesystem:
+    directory: /loki/chunks
   tsdb_shipper:
     active_index_directory: /loki/tsdb-shipper-active
     cache_location: /loki/tsdb-shipper-cache
     cache_ttl: 1h
-    shared_store: gcs
+    shared_store: filesystem
 
 chunk_store_config:
   chunk_cache_config:
@@ -122,10 +114,10 @@ ingester:
     flush_on_shutdown: true
 
 schema_config:
- configs:
+  configs:
     - from: 2024-03-05
       store: tsdb
-      object_store: gcs
+      object_store: filesystem
       schema: v12
       index:
         prefix: loki_index_
@@ -137,7 +129,7 @@ compactor:
   retention_enabled: true
   retention_delete_delay: 2h
   retention_delete_worker_count: 150
-  shared_store: gcs
+  shared_store: filesystem
 
 # The bucket lifecycle policy should be set to delete objects after MORE than the specified retention period
 limits_config:

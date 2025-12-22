@@ -348,17 +348,18 @@ func run(config cfg.Config) (success bool) {
 	sandboxFactory := sandbox.NewFactory(config.BuilderConfig, networkPool, devicePool, featureFlags)
 
 	orchestratorService := server.New(server.ServiceConfig{
-		SandboxFactory:   sandboxFactory,
-		Tel:              tel,
-		NetworkPool:      networkPool,
-		DevicePool:       devicePool,
-		TemplateCache:    templateCache,
-		Info:             serviceInfo,
-		Proxy:            sandboxProxy,
-		Sandboxes:        sandboxes,
-		Persistence:      persistence,
-		FeatureFlags:     featureFlags,
-		SbxEventsService: sbxEventsService,
+		SandboxFactory:              sandboxFactory,
+		Tel:                         tel,
+		NetworkPool:                 networkPool,
+		DevicePool:                  devicePool,
+		TemplateCache:               templateCache,
+		Info:                        serviceInfo,
+		Proxy:                       sandboxProxy,
+		Sandboxes:                   sandboxes,
+		Persistence:                 persistence,
+		FeatureFlags:                featureFlags,
+		SbxEventsService:            sbxEventsService,
+		MaxStartingInstancesPerNode: config.MaxStartingInstancesPerNode,
 	})
 
 	// template manager sandbox logger

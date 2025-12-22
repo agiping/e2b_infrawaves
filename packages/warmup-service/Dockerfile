@@ -1,7 +1,8 @@
 ARG GOLANG_VERSION=1.24.7
 ARG ALPINE_VERSION=3.22
 
-FROM golang:${GOLANG_VERSION}-alpine${ALPINE_VERSION} AS builder
+#FROM golang:${GOLANG_VERSION}-alpine${ALPINE_VERSION} AS builder
+FROM mp-bp-cn-shanghai.cr.volces.com/e2b/golang:${GOLANG_VERSION}-alpine${ALPINE_VERSION} AS builder
 
 RUN apk add --no-cache make git
 
@@ -52,7 +53,8 @@ RUN CGO_ENABLED=0 go build -o bin/warmup-service ./cmd/server/main.go
 
 RUN chmod +x /build/packages/warmup-service/bin/warmup-service
 
-FROM alpine:${ALPINE_VERSION}
+#FROM alpine:${ALPINE_VERSION}
+FROM mp-bp-cn-shanghai.cr.volces.com/e2b/alpine:${ALPINE_VERSION}
 
 # Install ca-certificates for HTTPS requests and wget for healthcheck
 RUN apk add --no-cache ca-certificates wget

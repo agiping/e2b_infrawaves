@@ -40,17 +40,18 @@ type Server struct {
 }
 
 type ServiceConfig struct {
-	Tel              *telemetry.Client
-	NetworkPool      *network.Pool
-	DevicePool       *nbd.DevicePool
-	TemplateCache    *template.Cache
-	Info             *service.ServiceInfo
-	Proxy            *proxy.SandboxProxy
-	SandboxFactory   *sandbox.Factory
-	Sandboxes        *sandbox.Map
-	Persistence      storage.StorageProvider
-	FeatureFlags     *featureflags.Client
-	SbxEventsService events.EventsService[event.SandboxEvent]
+	Tel                         *telemetry.Client
+	NetworkPool                 *network.Pool
+	DevicePool                  *nbd.DevicePool
+	TemplateCache               *template.Cache
+	Info                        *service.ServiceInfo
+	Proxy                       *proxy.SandboxProxy
+	SandboxFactory              *sandbox.Factory
+	Sandboxes                   *sandbox.Map
+	Persistence                 storage.StorageProvider
+	FeatureFlags                *featureflags.Client
+	SbxEventsService            events.EventsService[event.SandboxEvent]
+	MaxStartingInstancesPerNode int64
 }
 
 func New(cfg ServiceConfig) *Server {
@@ -65,7 +66,7 @@ func New(cfg ServiceConfig) *Server {
 		persistence:       cfg.Persistence,
 		featureFlags:      cfg.FeatureFlags,
 		sbxEventsService:  cfg.SbxEventsService,
-		startingSandboxes: semaphore.NewWeighted(maxStartingInstancesPerNode),
+		startingSandboxes: semaphore.NewWeighted(cfg.MaxStartingInstancesPerNode),
 	}
 
 	meter := cfg.Tel.MeterProvider.Meter("orchestrator.sandbox")

@@ -1,0 +1,11 @@
+results/
+*.bin
+*.json
+*.html
+*.txt
+*.csv
+.env
+.env.local
+*.log
+*.tmp
+

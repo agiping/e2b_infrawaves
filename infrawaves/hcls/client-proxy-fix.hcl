@@ -79,7 +79,7 @@ job "client-proxy" {
         REDIS_URL         = "10.128.115.119:6379"
         REDIS_CLUSTER_URL = ""
         OTEL_COLLECTOR_GRPC_ENDPOINT = "localhost:4317"
-        LOGS_COLLECTOR_ADDRESS       = "http://localhost:8081"
+        LOGS_COLLECTOR_ADDRESS       = "http://localhost:19095"
         LOKI_URL                     = ""
       }
 

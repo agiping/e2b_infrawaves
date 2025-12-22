@@ -76,11 +76,13 @@ build-and-upload:
 	@echo "Building and pushing to Volcengine: $(VOLC_IMAGE_PREFIX)/api-domain:latest"
 	@docker build \
 		--tag "$(VOLC_IMAGE_PREFIX)/api-domain:latest" \
+		--tag "$(VOLC_IMAGE_PREFIX)/api-domain:$(COMMIT_SHA)" \
 		--build-arg COMMIT_SHA="$(COMMIT_SHA)" \
 		--build-arg EXPECTED_MIGRATION_TIMESTAMP="$(EXPECTED_MIGRATION_TIMESTAMP)" \
 		-f ./Dockerfile ..
 	@echo "Pushing image to Volcengine..."
 	@docker push "$(VOLC_IMAGE_PREFIX)/api-domain:latest"
+	@docker push "$(VOLC_IMAGE_PREFIX)/api-domain:$(COMMIT_SHA)"
 
 .PHONY: test
 test:
