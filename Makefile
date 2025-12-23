@@ -12,6 +12,20 @@ login-gcloud:
 	gcloud --quiet auth configure-docker "$(GCP_REGION)-docker.pkg.dev"
 	gcloud --quiet auth application-default login
 
+# Login to Aliyun Docker Registry
+# Requires ALIYUN_REGISTRY, ALIYUN_USERNAME, ALIYUN_PASSWORD to be set in .env file
+.PHONY: login-aliyun
+login-aliyun:
+	@echo "Logging in to Aliyun Docker Registry: $(ALIYUN_REGISTRY)"
+	@docker login --username=$(ALIYUN_USERNAME) --password=$(ALIYUN_PASSWORD) $(ALIYUN_REGISTRY)
+
+# Login to Volcengine Docker Registry
+# Requires VOLC_REGISTRY, VOLC_USERNAME, VOLC_PASSWORD to be set in .env file
+.PHONY: login-volc
+login-volc:
+	@echo "Logging in to Volcengine Docker Registry: $(VOLC_REGISTRY)"
+	@docker login --username=$(VOLC_USERNAME) --password=$(VOLC_PASSWORD) $(VOLC_REGISTRY)
+
 .PHONY: init
 init:
 	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
@@ -83,14 +97,14 @@ build-and-upload/orchestrator:
 	GCP_PROJECT_ID=$(GCP_PROJECT_ID) $(MAKE) -C packages/orchestrator build-and-upload/orchestrator
 build-and-upload/api:
 	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
-	GCP_PROJECT_ID=$(GCP_PROJECT_ID) $(MAKE) -C packages/api build-and-upload
-	GCP_PROJECT_ID=$(GCP_PROJECT_ID) $(MAKE) -C packages/db build-and-upload
+	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/api build-and-upload
+	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/db build-and-upload
 build-and-upload/clickhouse-migrator:
 	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
-	GCP_PROJECT_ID=$(GCP_PROJECT_ID) $(MAKE) -C packages/clickhouse build-and-upload
+	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/clickhouse build-and-upload
 build-and-upload/%:
 	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
-	GCP_PROJECT_ID=$(GCP_PROJECT_ID) $(MAKE) -C packages/$(notdir $@) build-and-upload
+	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/$(notdir $@) build-and-upload
 
 .PHONY: copy-public-builds
 copy-public-builds:

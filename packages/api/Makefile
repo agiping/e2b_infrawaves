@@ -1,11 +1,15 @@
 ENV := $(shell cat ../../.last_used_env || echo "not-set")
 -include ../../.env.${ENV}
 IMAGE := e2b-orchestration/api
+# Volcengine configuration
+VOLC_REGISTRY ?= mp-bp-cn-shanghai.cr.volces.com
+VOLC_NAMESPACE ?= e2b
+VOLC_IMAGE_PREFIX := $(VOLC_REGISTRY)/$(VOLC_NAMESPACE)
 
 
 openapi := ../../spec/openapi.yml
 codegen := go tool github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
-expectedMigration := $(shell ./../../scripts/get-latest-migration.sh)
+expectedMigration := $(shell ./../../scripts/get-latest-migration.sh 2>/dev/null || echo "")
 
 .PHONY: generate
 generate:
@@ -69,8 +73,14 @@ profiler:
 build-and-upload:
 	$(eval COMMIT_SHA := $(shell git rev-parse --short HEAD))
 	$(eval EXPECTED_MIGRATION_TIMESTAMP := $(expectedMigration))
-	@docker buildx install # sets up the buildx as default docker builder (otherwise the command below won't work)
-	@docker build --platform linux/amd64 --tag "$(GCP_REGION)-docker.pkg.dev/$(GCP_PROJECT_ID)/$(IMAGE)" --push --build-arg COMMIT_SHA="$(COMMIT_SHA)" --build-arg EXPECTED_MIGRATION_TIMESTAMP="$(EXPECTED_MIGRATION_TIMESTAMP)"  -f ./Dockerfile ..
+	@echo "Building and pushing to Volcengine: $(VOLC_IMAGE_PREFIX)/api-domain:latest"
+	@docker build \
+		--tag "$(VOLC_IMAGE_PREFIX)/api-domain:latest" \
+		--build-arg COMMIT_SHA="$(COMMIT_SHA)" \
+		--build-arg EXPECTED_MIGRATION_TIMESTAMP="$(EXPECTED_MIGRATION_TIMESTAMP)" \
+		-f ./Dockerfile ..
+	@echo "Pushing image to Volcengine..."
+	@docker push "$(VOLC_IMAGE_PREFIX)/api-domain:latest"
 
 .PHONY: test
 test:

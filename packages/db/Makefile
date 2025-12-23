@@ -5,6 +5,10 @@ goose := GOOSE_DBSTRING=$(POSTGRES_CONNECTION_STRING) go tool goose -table "_mig
 goose-local := GOOSE_DBSTRING=postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable go tool goose -table "_migrations" -dir "migrations" postgres
 
 IMAGE := e2b-orchestration/db-migrator
+# Volcengine configuration
+VOLC_REGISTRY ?= mp-bp-cn-shanghai.cr.volces.com
+VOLC_NAMESPACE ?= e2b
+VOLC_IMAGE_PREFIX := $(VOLC_REGISTRY)/$(VOLC_NAMESPACE)
 
 .PHONY: migrate
 migrate:
@@ -47,4 +51,7 @@ generate:
 
 .PHONY: build-and-upload
 build-and-upload:
-	@docker build --platform linux/amd64 --tag "$(GCP_REGION)-docker.pkg.dev/$(GCP_PROJECT_ID)/$(IMAGE)" --push -f ./Dockerfile ..
+	@echo "Building and pushing to Volcengine: $(VOLC_IMAGE_PREFIX)/db-migrator:latest"
+	@docker build --tag "$(VOLC_IMAGE_PREFIX)/db-migrator:latest" -f ./Dockerfile ..
+	@echo "Pushing image to Volcengine..."
+	@docker push "$(VOLC_IMAGE_PREFIX)/db-migrator:latest"

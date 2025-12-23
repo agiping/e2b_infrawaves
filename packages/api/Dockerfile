@@ -1,9 +1,13 @@
 ARG GOLANG_VERSION=1.24.7
 ARG ALPINE_VERSION=3.22
 
-FROM golang:${GOLANG_VERSION}-alpine${ALPINE_VERSION} AS builder
+FROM mp-bp-cn-shanghai.cr.volces.com/e2b/golang:${GOLANG_VERSION}-alpine${ALPINE_VERSION} AS builder
 
-RUN apk add --no-cache make
+# Configure Go proxy to use Chinese mirrors for faster downloads
+ENV GOPROXY=https://goproxy.cn,direct
+ENV GOSUMDB=sum.golang.google.cn
+
+RUN apk add --no-cache make git
 
 # Cached golang dependencies
 WORKDIR /build/shared
@@ -40,11 +44,11 @@ WORKDIR /build/api
 
 ARG COMMIT_SHA
 ARG EXPECTED_MIGRATION_TIMESTAMP
-RUN --mount=type=cache,target=/root/.cache/go-build make build COMMIT_SHA=${COMMIT_SHA} EXPECTED_MIGRATION_TIMESTAMP=${EXPECTED_MIGRATION_TIMESTAMP}
+RUN make build COMMIT_SHA=${COMMIT_SHA} EXPECTED_MIGRATION_TIMESTAMP=${EXPECTED_MIGRATION_TIMESTAMP}
 
 RUN chmod +x /build/api/bin/api
 
-FROM alpine:${ALPINE_VERSION}
+FROM mp-bp-cn-shanghai.cr.volces.com/e2b/alpine:${ALPINE_VERSION}
 
 COPY --from=builder /build/api/bin/api .
 

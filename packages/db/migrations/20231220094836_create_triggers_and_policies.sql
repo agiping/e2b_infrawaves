@@ -1,8 +1,8 @@
 -- +goose Up
 -- +goose StatementBegin
 
--- Add base tier
-INSERT INTO public.tiers (id, name, vcpu, ram_mb, disk_mb, concurrent_instances) VALUES ('base_v1', 'Base tier', 2, 512, 512, 20);
+-- Add base tier (changed concurrent_instances from 20 to 100)
+INSERT INTO public.tiers (id, name, vcpu, ram_mb, disk_mb, concurrent_instances) VALUES ('base_v1', 'Base tier', 2, 512, 512, 200);
 
 -- Create user for triggers
 CREATE USER trigger_user;
