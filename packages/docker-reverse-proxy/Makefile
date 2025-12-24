@@ -1,7 +1,10 @@
 ENV := $(shell cat ../../.last_used_env || echo "not-set")
 -include ../../.env.${ENV}
-
 IMAGE := e2b-orchestration/docker-reverse-proxy
+# Volcengine configuration
+VOLC_REGISTRY ?= mp-bp-cn-shanghai.cr.volces.com
+VOLC_NAMESPACE ?= e2b
+VOLC_IMAGE_PREFIX := $(VOLC_REGISTRY)/$(VOLC_NAMESPACE)
 
 .PHONY: build
 build:
@@ -16,8 +19,13 @@ build-debug:
 .PHONY: build-and-upload
 build-and-upload:
 	$(eval COMMIT_SHA := $(shell git rev-parse --short HEAD))
-	@docker buildx install # sets up the buildx as default docker builder (otherwise the command below won't work)
-	@docker build --platform linux/amd64 --tag "$(GCP_REGION)-docker.pkg.dev/$(GCP_PROJECT_ID)/$(IMAGE)" --push --build-arg COMMIT_SHA="$(COMMIT_SHA)" -f ./Dockerfile ..
+	@echo "Building and pushing to Volcengine: $(VOLC_IMAGE_PREFIX)/docker-reverse-proxy:latest"
+	@docker build \
+		--tag "$(VOLC_IMAGE_PREFIX)/docker-reverse-proxy:latest" \
+		--build-arg COMMIT_SHA="$(COMMIT_SHA)" \
+		-f ./Dockerfile ..
+	@echo "Pushing image to Volcengine..."
+	@docker push "$(VOLC_IMAGE_PREFIX)/docker-reverse-proxy:latest"
 
 .PHONY: test
 test:

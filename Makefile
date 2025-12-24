@@ -99,6 +99,12 @@ build-and-upload/api:
 	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
 	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/api build-and-upload
 	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/db build-and-upload
+build-and-upload/client-proxy:
+	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
+	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/client-proxy build-and-upload
+build-and-upload/docker-reverse-proxy:
+	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
+	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/docker-reverse-proxy build-and-upload
 build-and-upload/clickhouse-migrator:
 	./scripts/confirm.sh $(TERRAFORM_ENVIRONMENT)
 	VOLC_REGISTRY=$(VOLC_REGISTRY) VOLC_NAMESPACE=$(VOLC_NAMESPACE) $(MAKE) -C packages/clickhouse build-and-upload

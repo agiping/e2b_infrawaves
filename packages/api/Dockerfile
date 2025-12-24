@@ -56,3 +56,4 @@ COPY --from=builder /build/api/bin/api .
 ENV GIN_MODE=release
 
 ENTRYPOINT [ "./api"]
+
