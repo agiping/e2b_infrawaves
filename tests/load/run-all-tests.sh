@@ -2,6 +2,8 @@
 
 set -e
 
+. ./test-config.sh
+
 # 支持多种环境变量名
 API_BASE_URL="${E2B_API_URL:-${API_BASE_URL:-http://localhost:3000}}"
 API_KEY="${E2B_API_KEY:-${API_KEY:-}}"
