@@ -231,11 +231,39 @@ func run() int {
 		}
 	}()
 
+	// Build cores for the main logger
+	cores := []zapcore.Core{l.GetOTELCore(tel.LogsProvider, serviceName)}
+	// Add logs-collector core if address is configured
+	collectorAddress := env.LogsCollectorAddress()
+	if collectorAddress != "" {
+		// Use JSON encoder similar to sandbox logger for logs-collector compatibility
+		jsonEncoderConfig := zapcore.EncoderConfig{
+			TimeKey:        "timestamp",
+			MessageKey:     "message",
+			LevelKey:       "level",
+			EncodeLevel:    zapcore.LowercaseLevelEncoder,
+			NameKey:        "logger",
+			StacktraceKey:  "stacktrace",
+			EncodeTime:     zapcore.RFC3339NanoTimeEncoder,
+			LineEnding:     zapcore.DefaultLineEnding,
+			CallerKey:      "caller",
+			EncodeCaller:   zapcore.ShortCallerEncoder,
+		}
+		jsonEncoder := zapcore.NewJSONEncoder(jsonEncoderConfig)
+		httpWriter := l.NewHTTPWriter(ctx, collectorAddress)
+		level := zap.NewAtomicLevelAt(zap.DebugLevel)
+		if !env.IsDebug() {
+			level = zap.NewAtomicLevelAt(zap.InfoLevel)
+		}
+		collectorCore := zapcore.NewCore(jsonEncoder, httpWriter, level)
+		cores = append(cores, collectorCore)
+	}
+
 	logger := zap.Must(l.NewLogger(ctx, l.LoggerConfig{
 		ServiceName:   serviceName,
 		IsInternal:    true,
 		IsDebug:       env.IsDebug(),
-		Cores:         []zapcore.Core{l.GetOTELCore(tel.LogsProvider, serviceName)},
+		Cores:         cores,
 		EnableConsole: true,
 	}))
 	defer logger.Sync()

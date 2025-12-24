@@ -93,7 +93,12 @@ func (h *HTTPWriter) Sync() error {
 
 // sendLogLine handles sending ONE log line as an HTTP request
 func (h *HTTPWriter) sendLogLine(line []byte) error {
-	request, err := http.NewRequestWithContext(h.ctx, http.MethodPost, h.url, bytes.NewReader(line))
+	// Create a new context with timeout for each request instead of using the shared context
+	// This prevents context cancellation when the service shuts down from canceling in-flight log requests
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(line))
 	if err != nil {
 		return fmt.Errorf("error sending logs: %w", err)
 	}

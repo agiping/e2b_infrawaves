@@ -4,13 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/semconv/v1.21.0"
 )
 
-var otelCollectorGRPCEndpoint = os.Getenv("OTEL_COLLECTOR_GRPC_ENDPOINT")
+// Trim whitespace and treat empty string as disabled
+var otelCollectorGRPCEndpoint = strings.TrimSpace(os.Getenv("OTEL_COLLECTOR_GRPC_ENDPOINT"))
 
 func GetResource(ctx context.Context, nodeID, serviceName, serviceCommit, serviceVersion, serviceInstanceID string) (*resource.Resource, error) {
 	attributes := []attribute.KeyValue{

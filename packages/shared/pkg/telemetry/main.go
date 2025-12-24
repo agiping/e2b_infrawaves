@@ -34,6 +34,7 @@ type Client struct {
 
 func New(ctx context.Context, nodeID, serviceName, serviceCommit, serviceVersion, serviceInstanceID string) (*Client, error) {
 	if otelCollectorGRPCEndpoint == "" {
+		// OTEL collector endpoint is empty, using noop client to disable telemetry
 		return NewNoopClient(), nil
 	}
 

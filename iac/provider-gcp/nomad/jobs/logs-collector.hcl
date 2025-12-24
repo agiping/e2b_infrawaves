@@ -35,7 +35,7 @@ job "logs-collector" {
       check {
         type     = "http"
         name     = "health"
-        path     = "${logs_health_path}"
+        path     = "/health"
         interval = "20s"
         timeout  = "5s"
         port     = "9096"
@@ -49,6 +49,10 @@ job "logs-collector" {
         network_mode = "host"
         image        = "bp-docker-io-cn-shanghai.cr.volces.com/timberio/vector:0.34.X-alpine"
         security_opt = ["seccomp=unconfined"]
+
+        volumes = [
+          "/data/e2b-log:/data/e2b-log"
+        ]
       }
 
       env {
@@ -67,7 +71,6 @@ job "logs-collector" {
         destination   = "local/vector.toml"
         change_mode   = "signal"
         change_signal = "SIGHUP"
-        # overriding the delimiters to [[ ]] to avoid conflicts with Vector's native templating, which also uses {{ }}
         left_delimiter  = "[["
         right_delimiter = "]]"
         data            = <<EOH
@@ -125,7 +128,6 @@ if exists(."team.id") {
   del(."team.id")
 }
 
-# Apply defaults if not already set
 if !exists(.envID) {
   .envID = "unknown"
 }
@@ -146,34 +148,22 @@ if !exists(.service) {
 }
 """
 
-[transforms.internal_routing]
-type = "route"
-inputs = [ "add_source_http_server" ]
-
-[transforms.internal_routing.route]
-internal = '.internal == true'
-
-[transforms.remove_internal]
+# FIX: Process all logs (both internal and external) instead of filtering out internal logs
+# Previously, internal logs were filtered out, but we need to collect API service logs
+[transforms.process_all_logs]
 type = "remap"
-inputs = [ "internal_routing._unmatched" ]
+inputs = [ "add_source_http_server" ]
 source = '''
+# Remove internal field from JSON output (it's still in the log content)
+# This allows both internal and external logs to be collected
 del(.internal)
 '''
 
-# Enable debugging of logs to the console
-# [sinks.console_loki]
-# type = "console"
-# inputs = ["remove_internal"]
-# encoding.codec = "json"
-
 [sinks.local_loki_logs]
 type = "loki"
-inputs = [ "remove_internal" ]
+inputs = [ "process_all_logs" ]
 endpoint = "http://localhost:3100"
 encoding.codec = "json"
-# This is recommended behavior for Loki 2.4.0 and newer and is default in Vector 0.39.0 and newer
-# https://vector.dev/docs/reference/configuration/sinks/loki/#out_of_order_action
-# https://vector.dev/releases/0.39.0/
 out_of_order_action = "accept"
 # Disable the healthcheck to allow Vector to start even if Loki is temporarily unavailable.
 healthcheck.enabled = false
@@ -187,31 +177,13 @@ buildID = "{{ buildID }}"
 sandboxID = "{{ sandboxID }}"
 category = "{{ category }}"
 
-# The entire grafana sink block below is commented out for debugging.
-# %{ if trimspace(grafana_logs_endpoint) != "" && trimspace(grafana_logs_user) != "" && trimspace(grafana_api_key) != "" }
-# [sinks.grafana]
-# type = "loki"
-# inputs = [ "internal_routing.internal" ]
-# endpoint = "${grafana_logs_endpoint}"
-# encoding.codec = "json"
-# auth.strategy = "basic"
-# auth.user = "${grafana_logs_user}"
-# auth.password = "${grafana_api_key}"
-# # This is recommended behavior for Loki 2.4.0 and newer and is default in Vector 0.39.0 and newer
-# # https://vector.dev/docs/reference/configuration/sinks/loki/#out_of_order_action
-# # https://vector.dev/releases/0.39.0/
-# out_of_order_action = "accept"
-#
-# [sinks.grafana.labels]
-# source = "logs-collector"
-# service = "{{ service }}"
-# teamID = "{{ teamID }}"
-# envID = "{{ envID }}"
-# sandboxID = "{{ sandboxID }}"
-# %{ endif }
-# Note: The above variables (grafana_logs_endpoint, grafana_logs_user, grafana_api_key) are
-# passed from Terraform but not used when Grafana sink is disabled. Vector will warn about
-# unused environment variables, but this is expected and safe to ignore.
+# 日志写入宿主机目录，宿主机上的 logcollector systemd 服务会采集此文件
+[sinks.volcengine_tls_file]
+type = "file"
+inputs = [ "process_all_logs" ]
+path = "/data/e2b-log/e2b-logs.jsonl"
+encoding.codec = "json"
+compression = "none"
         EOH
       }
     }

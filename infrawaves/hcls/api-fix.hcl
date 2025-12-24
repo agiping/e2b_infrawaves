@@ -90,8 +90,9 @@ job "api" {
         ANALYTICS_COLLECTOR_HOST       = ""
         ANALYTICS_COLLECTOR_API_TOKEN  = ""
         OTEL_TRACING_PRINT             = "false"
+
         LOGS_COLLECTOR_ADDRESS         = "http://localhost:19095"
-        OTEL_COLLECTOR_GRPC_ENDPOINT   = "localhost:4317"
+        OTEL_COLLECTOR_GRPC_ENDPOINT   = ""
 
         DNS_PORT                       = "53"
         LOCAL_CLUSTER_ENDPOINT         = "10.128.115.118:3001"
