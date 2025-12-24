@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -93,27 +95,43 @@ func (o *Orchestrator) listNomadNodes(ctx context.Context) ([]nodemanager.NomadS
 		return nil, fmt.Errorf("failed to list orchestrator allocations: %w", err)
 	}
 
-	// Map to track unique nodes (by node ID) to avoid duplicates
+	// Map to track nodes that have running orchestrator allocations
+	// Key: node ID, Value: node info
 	nodeMap := make(map[string]*nomadapi.Node)
-	nodeIDs := make([]string, 0)
+	// Map to track node ID to IP address from allocations
+	nodeIPMap := make(map[string]string)
+	// Set to track which node IDs have running orchestrator allocations
+	nodesWithOrchestrator := make(map[string]bool)
 
-	// Collect unique node IDs from allocations
+	// Collect unique node IDs from allocations that have running orchestrator
+	// and extract IP addresses from allocation resources
 	for _, alloc := range allocations {
 		if alloc.NodeID == "" {
 			continue
 		}
-		if _, exists := nodeMap[alloc.NodeID]; !exists {
-			nodeIDs = append(nodeIDs, alloc.NodeID)
+		// Mark that this node has a running orchestrator allocation
+		nodesWithOrchestrator[alloc.NodeID] = true
+
+		// Extract IP address from allocation resources if available
+		if alloc.AllocatedResources != nil {
+			nets := alloc.AllocatedResources.Shared.Networks
+			if len(nets) > 0 && nets[0].IP != "" {
+				// Store the IP address for this node (use first allocation's IP if multiple)
+				if _, exists := nodeIPMap[alloc.NodeID]; !exists {
+					nodeIPMap[alloc.NodeID] = nets[0].IP
+				}
+			}
 		}
 	}
 
-	// Fetch node details for all unique nodes
-	for _, nodeID := range nodeIDs {
+	// Fetch node details only for nodes that have running orchestrator allocations
+	for nodeID := range nodesWithOrchestrator {
 		node, _, err := o.nomadClient.Nodes().Info(nodeID, &nomadapi.QueryOptions{})
 		if err != nil {
 			zap.L().Warn("Failed to get node info", zap.String("node_id", nodeID), zap.Error(err))
 			continue
 		}
+		// Only include nodes that are ready AND have a running orchestrator allocation
 		if node.Status == "ready" {
 			nodeMap[nodeID] = node
 		}
@@ -121,11 +139,47 @@ func (o *Orchestrator) listNomadNodes(ctx context.Context) ([]nodemanager.NomadS
 
 	// Build result from nodes that have orchestrator allocations
 	result := make([]nodemanager.NomadServiceDiscovery, 0, len(nodeMap))
-	for _, node := range nodeMap {
+	for nodeID, node := range nodeMap {
+		// Get IP address from allocation resources, fallback to node HTTP address if not available
+		ipAddress := nodeIPMap[nodeID]
+		if ipAddress == "" {
+			// Fallback: try to extract IP from HTTP address if available
+			if node.HTTPAddr != "" {
+				// Parse HTTPAddr which is typically "http://IP:PORT" or "IP:PORT"
+				parsedURL, err := url.Parse(node.HTTPAddr)
+				if err == nil && parsedURL.Host != "" {
+					// Extract host (IP:PORT) and split to get just the IP
+					host := parsedURL.Host
+					if idx := strings.Index(host, ":"); idx >= 0 {
+						ipAddress = host[:idx]
+					} else {
+						ipAddress = host
+					}
+				} else {
+					// If parsing fails, try simple string manipulation
+					addr := node.HTTPAddr
+					// Remove http:// or https:// prefix
+					addr = strings.TrimPrefix(addr, "http://")
+					addr = strings.TrimPrefix(addr, "https://")
+					// Extract IP before colon
+					if idx := strings.Index(addr, ":"); idx >= 0 {
+						ipAddress = addr[:idx]
+					} else {
+						ipAddress = addr
+					}
+				}
+			}
+		}
+
+		if ipAddress == "" {
+			zap.L().Warn("Failed to get IP address for node", zap.String("node_id", nodeID))
+			continue
+		}
+
 		result = append(result, nodemanager.NomadServiceDiscovery{
 			NomadNodeShortID:    node.ID[:consts.NodeIDLength],
-			OrchestratorAddress: fmt.Sprintf("%s:%s", node.Address, consts.OrchestratorPort),
-			IPAddress:           node.Address,
+			OrchestratorAddress: fmt.Sprintf("%s:%s", ipAddress, consts.OrchestratorPort),
+			IPAddress:           ipAddress,
 		})
 	}
 
