@@ -242,20 +242,8 @@ func (o *Orchestrator) Close(ctx context.Context) error {
 
 // getPlacementAlgorithm returns the appropriate placement algorithm based on the passed context
 func (o *Orchestrator) getPlacementAlgorithm(ctx context.Context) placement.Algorithm {
-	// Use sandbox ID as context key for feature flag evaluation
-	useBestOfK, err := o.featureFlagsClient.BoolFlag(ctx, featureflags.BestOfKPlacementAlgorithm)
-	if err != nil {
-		zap.L().Error("Failed to evaluate placement algorithm feature flag, using least-busy",
-			zap.Error(err))
-
-		return o.leastBusyAlgorithm
-	}
-
-	if useBestOfK {
-		return o.bestOfKAlgorithm
-	}
-
-	return o.leastBusyAlgorithm
+	// NOTE(fanpucheng@infrawaves.com): Always choose bestOfKAlgorithm
+	return o.bestOfKAlgorithm
 }
 
 // updateBestOfKConfig periodically updates the BestOfK algorithm configuration from feature flags
