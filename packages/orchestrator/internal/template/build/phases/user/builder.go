@@ -49,7 +49,7 @@ func New(
 			metrics,
 			&template_manager.TemplateStep{
 				Type:  "USER",
-				Args:  []string{user, "true"},
+				Args:  []string{user, "false"},
 				Force: force,
 			},
 			// This step number shouldn't be used, but in case it does, defining as 1

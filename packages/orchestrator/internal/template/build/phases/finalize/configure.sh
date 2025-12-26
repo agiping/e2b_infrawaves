@@ -27,10 +27,12 @@ if echo "$ADDUSER_OUTPUT" | grep -q "The home directory \`/home/user' already ex
     cp -rn /etc/skel/. /home/user/
 fi
 
-echo "Add sudo to 'user' with no password"
-usermod -aG sudo user
-passwd -d user
-#echo "user ALL=(ALL:ALL) NOPASSWD: ALL" >>/etc/sudoers
+# Remove user from sudo group if they are in it (in case user already exists)
+if groups user | grep -q '\bsudo\b'; then
+    echo "Remove sudo from 'user'"
+    # Use gpasswd or deluser depending on what's available
+    gpasswd -d user sudo 2>/dev/null || deluser user sudo 2>/dev/null || true
+fi
 
 echo "Give 'user' ownership to /home/user"
 mkdir -p /home/user
