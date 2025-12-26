@@ -16,16 +16,22 @@ import (
 var LaunchDarklyOfflineStore = ldtestdata.DataSource()
 
 var launchDarklyApiKey = os.Getenv("LAUNCH_DARKLY_API_KEY")
+var launchDarklyEnable = os.Getenv("LAUNCH_DARKLY_ENABLE")
 
 const waitForInit = 5 * time.Second
 
 type Client struct {
-	ld *ldclient.LDClient
+	ld     *ldclient.LDClient
+	enable bool
 }
 
 func NewClient() (*Client, error) {
 	var ldClient *ldclient.LDClient
 	var err error
+
+	if launchDarklyEnable != "true" {
+		return &Client{ld: nil, enable: false}, nil
+	}
 
 	if launchDarklyApiKey == "" {
 		// waitFor has to be 0 for offline store
@@ -39,7 +45,7 @@ func NewClient() (*Client, error) {
 			return nil, err
 		}
 
-		return &Client{ld: ldClient}, nil
+		return &Client{ld: ldClient, enable: true}, nil
 	}
 
 	ldClient, err = ldclient.MakeClient(launchDarklyApiKey, waitForInit)
@@ -47,10 +53,14 @@ func NewClient() (*Client, error) {
 		return nil, err
 	}
 
-	return &Client{ld: ldClient}, nil
+	return &Client{ld: ldClient, enable: true}, nil
 }
 
 func (c *Client) BoolFlag(ctx context.Context, flag BoolFlag, contexts ...ldcontext.Context) (bool, error) {
+	if !c.enable {
+		return flag.fallback, nil
+	}
+
 	if c.ld == nil {
 		return flag.fallback, fmt.Errorf("LaunchDarkly client is not initialized")
 	}
@@ -64,6 +74,10 @@ func (c *Client) BoolFlag(ctx context.Context, flag BoolFlag, contexts ...ldcont
 }
 
 func (c *Client) IntFlag(ctx context.Context, flag IntFlag, contexts ...ldcontext.Context) (int, error) {
+	if !c.enable {
+		return flag.fallback, nil
+	}
+
 	if c.ld == nil {
 		return flag.fallback, fmt.Errorf("LaunchDarkly client is not initialized")
 	}
