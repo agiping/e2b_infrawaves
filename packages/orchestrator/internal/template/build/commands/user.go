@@ -124,7 +124,8 @@ func addToSudoers(
 		return metadata.Context{}, fmt.Errorf("failed to remove user password: %w", err)
 	}
 
-	// Add to sudoers if not already present
+	// Remove any existing NOPASSWD entries for this user to avoid duplicates
+	// User will have sudo access via %sudo group, no need for NOPASSWD entry
 	err = sandboxtools.RunCommandWithLogger(
 		ctx,
 		proxy,
@@ -132,14 +133,15 @@ func addToSudoers(
 		lvl,
 		prefix,
 		sandboxID,
-		fmt.Sprintf("grep -q '^%s ALL=(ALL:ALL) NOPASSWD: ALL' /etc/sudoers || echo '%s ALL=(ALL:ALL) NOPASSWD: ALL' >>/etc/sudoers", userArg, userArg),
+		fmt.Sprintf("sed -i.bak '/^%s[[:space:]]*ALL=(ALL:ALL)[[:space:]]*NOPASSWD:[[:space:]]*ALL$/d' /etc/sudoers || true", userArg),
 		metadata.Context{
 			User:    "root",
 			EnvVars: cmdMetadata.EnvVars,
 		},
 	)
 	if err != nil {
-		return metadata.Context{}, fmt.Errorf("failed to configure sudoers: %w", err)
+		// Non-fatal error, just log it
+		logger.Warn("failed to remove NOPASSWD entry from sudoers", zap.Error(err))
 	}
 
 	return cmdMetadata, nil
