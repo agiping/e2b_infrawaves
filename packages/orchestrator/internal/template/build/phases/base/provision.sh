@@ -22,8 +22,7 @@ export HTTPS_PROXY="{{ .HTTPSProxy }}"
 {{- else }}
 echo "No HTTPS proxy configured - using direct connection"
 {{- end }}
-# export http_proxy="http://183.207.7.174:32088"
-# export https_proxy="http://183.207.7.174:32088"
+
 
 # Configure apt proxy if HTTP_PROXY is set
 {{- if ne .HTTPProxy "" }}
@@ -40,16 +39,54 @@ EOFPROXY
 echo "No apt proxy configured - using direct connection"
 {{- end}}
 
+# Configure DNS - create static /etc/resolv.conf
+# Remove symlink if it exists (systemd-resolved manages it)
+if [ -L /etc/resolv.conf ]; then
+    rm -f /etc/resolv.conf
+fi
+
+# Create static resolv.conf with DNS servers
 cat > /etc/resolv.conf <<EOF
 nameserver 8.8.8.8
+nameserver 114.114.114.114
+EOF
+
+# Configure systemd-resolved to not manage /etc/resolv.conf
+# We want to use static resolv.conf, so disable systemd-resolved's DNS stub listener
+if [ -f /etc/systemd/resolved.conf ]; then
+    # Backup original
+    cp /etc/systemd/resolved.conf /etc/systemd/resolved.conf.bak 2>/dev/null || true
+    # Disable DNS stub listener to prevent systemd-resolved from managing resolv.conf
+    if ! grep -q "^DNSStubListener=" /etc/systemd/resolved.conf; then
+        if grep -q "^\[Resolve\]" /etc/systemd/resolved.conf; then
+            # Insert after [Resolve] section
+            sed -i '/^\[Resolve\]/a DNSStubListener=no' /etc/systemd/resolved.conf 2>/dev/null || true
+        else
+            echo -e "\n[Resolve]\nDNSStubListener=no" >> /etc/systemd/resolved.conf
+        fi
+    else
+        # Update existing DNSStubListener setting
+        sed -i 's/^DNSStubListener=.*/DNSStubListener=no/' /etc/systemd/resolved.conf 2>/dev/null || true
+    fi
+fi
+
+# Also configure systemd-resolved DNS servers (for its own use)
+mkdir -p /etc/systemd/resolved.conf.d/
+cat > /etc/systemd/resolved.conf.d/dns.conf <<EOF
+[Resolve]
+DNS=8.8.8.8 114.114.114.114
+FallbackDNS=
+Domains=
+DNSSEC=no
 EOF
 
 echo "--- Network Diagnosis ---"
 echo "Contents of /etc/resolv.conf:"
 cat /etc/resolv.conf || echo "/etc/resolv.conf not found"
 echo "---"
-echo "Attributes of /etc/resolv.conf:"
-lsattr /etc/resolv.conf || echo "/etc/resolv.conf not found or lsattr failed"
+echo "systemd-resolved status:"
+resolvectl status 2>/dev/null || echo "resolvectl not available"
+echo "---"
 
 # Install required packages if not already installed
 PACKAGES="systemd systemd-sysv openssh-server sudo chrony linuxptp socat curl ca-certificates"
@@ -106,6 +143,17 @@ EOF
 
     apt-get -q update
     DEBIAN_FRONTEND=noninteractive DEBCONF_NOWARNINGS=yes apt-get -qq -o=Dpkg::Use-Pty=0 install -y --no-install-recommends $MISSING
+    
+    # After installing systemd, ensure resolv.conf is still static
+    # systemd-resolved may have been enabled during package installation
+    if [ -L /etc/resolv.conf ]; then
+        echo "systemd package installation created symlink, removing it and recreating static file"
+        rm -f /etc/resolv.conf
+        cat > /etc/resolv.conf <<EOF
+nameserver 8.8.8.8
+nameserver 114.114.114.114
+EOF
+    fi
 else
     echo "All required packages are already installed."
 fi
@@ -168,6 +216,41 @@ systemctl mask systemd-networkd-wait-online.service
 echo "Disable systemd-networkd to preserve kernel ip= configuration"
 systemctl disable systemd-networkd.service
 systemctl mask systemd-networkd.service
+
+echo "Ensure systemd-resolved is configured and static resolv.conf is preserved"
+# Check if systemd-resolved service exists (Ubuntu has it, Debian may not)
+if systemctl list-unit-files | grep -q "^systemd-resolved.service"; then
+    echo "systemd-resolved service found, configuring it"
+    # Ensure systemd-resolved is enabled (it should be by default on Ubuntu)
+    systemctl enable systemd-resolved.service 2>/dev/null || true
+
+    if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+        systemctl restart systemd-resolved
+        # Wait a moment for restart
+        sleep 1
+        # Ensure static resolv.conf is still in place (systemd-resolved should not overwrite it now)
+        if [ -L /etc/resolv.conf ]; then
+            echo "WARNING: systemd-resolved recreated symlink, removing it and recreating static file"
+            rm -f /etc/resolv.conf
+            cat > /etc/resolv.conf <<EOF
+nameserver 8.8.8.8
+nameserver 114.114.114.114
+EOF
+        fi
+    fi
+else
+    echo "systemd-resolved service not found (likely Debian without systemd-resolved), ensuring static resolv.conf"
+    if [ -L /etc/resolv.conf ]; then
+        echo "Removing symlink and creating static resolv.conf"
+        rm -f /etc/resolv.conf
+        cat > /etc/resolv.conf <<EOF
+nameserver 8.8.8.8
+nameserver 114.114.114.114
+EOF
+    fi
+    # Make resolv.conf immutable to prevent any service from overwriting it
+    chattr +i /etc/resolv.conf 2>/dev/null || true
+fi
 
 echo "Disable system first boot wizard"
 # This was problem with Ubuntu 24.04, that differently calculate wizard should be called

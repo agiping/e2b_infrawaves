@@ -1,4 +1,4 @@
-job "orchestrator-1" {
+job "orchestrator" {
   type = "system"
   node_pool = "default"
 
@@ -50,7 +50,7 @@ job "orchestrator-1" {
 
       env {
         NODE_ID                      = "${NOMAD_ALLOC_ID}"
-        CONSUL_TOKEN                 = "d0ba2421-2e78-a365-13d7-14110c2e1990"
+        CONSUL_TOKEN                 = "1ff2ddd2-0691-2449-6933-86cbdfa1dadb"
         OTEL_TRACING_PRINT           = "false"
         LOGS_COLLECTOR_ADDRESS       = "http://localhost:19095"
         ENVIRONMENT                  = "dev"
@@ -62,17 +62,18 @@ job "orchestrator-1" {
         AWS_ACCESS_KEY_ID            = "AKLTOWU2NjIzNzA2MTRhNDZhMThhYjNhMTEzMzljODdhY2Y"
         AWS_SECRET_ACCESS_KEY        = "TWpGak9EbG1ZakJoTVRNMU5HWm1NamszTVRCa05URXdPR1ZpWm1Zd01qSQ=="
         AWS_S3_FORCE_PATH_STYLE      = "true"
-        OTEL_COLLECTOR_GRPC_ENDPOINT = "http://localhost:9094"
+        OTEL_COLLECTOR_GRPC_ENDPOINT = "localhost:4317"
         ALLOW_SANDBOX_INTERNET       = "true"
         SHARED_CHUNK_CACHE_PATH      = ""
-        CLICKHOUSE_CONNECTION_STRING = ""
-        REDIS_URL                    = "10.128.115.119:6379"
+        CLICKHOUSE_CONNECTION_STRING = "clickhouse://default:@clickhouse.service.consul:9000/prod_e2b_clickhouse"
+        REDIS_URL                    = "192.168.161.254:6379"
         REDIS_CLUSTER_URL            = ""
         GRPC_PORT                    = "9090"
         PROXY_PORT                   = "5007"
         LOG_LEVEL                    = "debug"
         GIN_MODE                     = "release"
-        LAUNCH_DARKLY_API_KEY         = ""
+        LAUNCH_DARKLY_API_KEY        = ""
+        LAUNCH_DARKLY_ENABLE         = "false"
         SANDBOX_HYPERLOOP_PROXY_PORT = "5011"
 
       }

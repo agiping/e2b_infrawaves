@@ -1,12 +1,16 @@
 job "client-proxy" {
-  datacenters = ["e2b-dc"]
+  datacenters = ["prod-e2b-dc"]
   type        = "service"
-  node_pool   = "api-cluster"
+  node_pool   = "api"
   priority    = 80
 
   group "client-proxy" {
-    count = 1
+    constraint {
+      attribute = "${meta.role}"
+      value     = "api"
+    }
 
+    count = 1
     restart {
       attempts = 2
       interval = "10m"
@@ -16,10 +20,10 @@ job "client-proxy" {
 
     network {
       port "edge-api" {
-        static = 3001 # Service Discovery API 端口
+        static = 3001
       }
       port "proxy" {
-        static = 3002 # Proxy 端口
+        static = 3002
       }
     }
 
@@ -65,18 +69,16 @@ job "client-proxy" {
         PROXY_PORT        = "3002"
         ORCHESTRATOR_PORT = "9093"
 
-        # --- Orchestrator Service Discovery (via Consul DNS) ---
         SD_ORCHESTRATOR_PROVIDER                    = "DNS"
         SD_ORCHESTRATOR_DNS_RESOLVER_ADDRESS        = "127.0.0.1:8600" // Use Consul's DNS port
-        SD_ORCHESTRATOR_DNS_QUERY                   = "orchestrator.service.consul,template-manager.service.consul"
+        SD_ORCHESTRATOR_DNS_QUERY                   = "template-manager.service.consul"
 
-        # --- Edge Service Discovery (via Consul DNS for consistency) ---
         SD_EDGE_PROVIDER                            = "DNS"
         SD_EDGE_DNS_RESOLVER_ADDRESS                = "127.0.0.1:8600" // Use Consul's DNS port
         SD_EDGE_DNS_QUERY                           = "edge-api.service.consul"
 
         ENVIRONMENT = "dev"
-        REDIS_URL         = "10.128.115.119:6379"
+        REDIS_URL         = "192.168.161.254:6379"
         REDIS_CLUSTER_URL = ""
         OTEL_COLLECTOR_GRPC_ENDPOINT = "localhost:4317"
         LOGS_COLLECTOR_ADDRESS       = "http://localhost:19095"
@@ -87,7 +89,6 @@ job "client-proxy" {
         network_mode = "host"
         image        = "mp-bp-cn-shanghai.cr.volces.com/e2b/client-proxy:latest"
         ports        = ["edge-api", "proxy"]
-        # CRITICAL: Removed dns_servers to allow container to use host's resolver (which points to Consul)
       }
     }
   }

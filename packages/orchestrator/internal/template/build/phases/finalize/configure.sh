@@ -46,4 +46,32 @@ mkdir -p /code
 echo "Give 777 permission to /code"
 chmod 777 -R /code
 
+# Ensure /etc/resolv.conf is static (not managed by systemd-resolved)
+# This is the final step, so we ensure it's correct before template is finalized
+if [ -L /etc/resolv.conf ]; then
+    echo "Removing symlink and creating static resolv.conf"
+    rm -f /etc/resolv.conf
+    cat > /etc/resolv.conf <<EOF
+nameserver 8.8.8.8
+nameserver 114.114.114.114
+EOF
+elif [ ! -f /etc/resolv.conf ] || ! grep -q "nameserver 8.8.8.8" /etc/resolv.conf 2>/dev/null; then
+    echo "Creating/updating static resolv.conf"
+    cat > /etc/resolv.conf <<EOF
+nameserver 8.8.8.8
+nameserver 114.114.114.114
+EOF
+fi
+
+# Ensure systemd-resolved won't manage resolv.conf
+if [ -f /etc/systemd/resolved.conf ]; then
+    if ! grep -q "^DNSStubListener=no" /etc/systemd/resolved.conf; then
+        if grep -q "^\[Resolve\]" /etc/systemd/resolved.conf; then
+            sed -i '/^\[Resolve\]/a DNSStubListener=no' /etc/systemd/resolved.conf 2>/dev/null || true
+        else
+            echo -e "\n[Resolve]\nDNSStubListener=no" >> /etc/systemd/resolved.conf
+        fi
+    fi
+fi
+
 echo "Finished configuration script"

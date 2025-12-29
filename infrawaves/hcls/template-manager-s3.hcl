@@ -1,17 +1,15 @@
-job "template-manager-system" {
-  datacenters = ["e2b-dc"]
+job "template-manager" {
+  datacenters = ["prod-e2b-dc"]
   type = "service"
-  node_pool  = "default"
+  node_pool  = "build"
   priority = 70
 
 
   group "template-manager" {
     constraint {
-      attribute = "${meta.worker}"
+      attribute = "${meta.role}"
       value     = "template-manager"
     }
-    // Try to restart the task indefinitely
-    // Tries to restart every 5 seconds
     restart {
       interval         = "5s"
       attempts         = 1
@@ -47,13 +45,13 @@ job "template-manager-system" {
       kill_signal  = "SIGTERM"
 
       resources {
-        memory     = 10240
+        memory     = 20480
         cpu        = 256
       }
 
       env {
-        NODE_ID                       = "43cd2f53"
-        CONSUL_TOKEN                  = "d0ba2421-2e78-a365-13d7-14110c2e1990"
+        NODE_ID                       = "${NOMAD_ALLOC_ID}"
+        CONSUL_TOKEN                  = "1ff2ddd2-0691-2449-6933-86cbdfa1dadb"
         API_SECRET                    = ""
         OTEL_TRACING_PRINT            = "false"
         ENVIRONMENT                   = "dev"
@@ -65,15 +63,17 @@ job "template-manager-system" {
         AWS_REGION                    = "cn-shanghai"
         AWS_ACCESS_KEY_ID             = "AKLTOWU2NjIzNzA2MTRhNDZhMThhYjNhMTEzMzljODdhY2Y"
         AWS_SECRET_ACCESS_KEY         = "TWpGak9EbG1ZakJoTVRNMU5HWm1NamszTVRCa05URXdPR1ZpWm1Zd01qSQ=="
+        AWS_S3_FORCE_PATH_STYLE       = "true"
         OTEL_COLLECTOR_GRPC_ENDPOINT  = "localhost:4317"
         LOGS_COLLECTOR_ADDRESS        = "http://localhost:19095"
         ORCHESTRATOR_SERVICES         = "template-manager"
         SHARED_CHUNK_CACHE_PATH       = ""
-        CLICKHOUSE_CONNECTION_STRING  = "http://clickhouse.service.consul:8123"
+        CLICKHOUSE_CONNECTION_STRING  = "clickhouse://default:@clickhouse.service.consul:9000/prod_e2b_clickhouse"
         DOCKERHUB_REMOTE_REPOSITORY_URL  = ""
         ARTIFACTS_REGISTRY_PROVIDER   = "Local"
         GRPC_PORT                     = "9093"
         GIN_MODE                      = "release"
+        LAUNCH_DARKLY_ENABLE          = "false"
 
       }
 
