@@ -337,6 +337,16 @@ func (m *Manager) GetPoolSandboxes(ctx context.Context, templateID string) ([]Sa
 	return m.store.GetAllSandboxInfos(ctx, templateID)
 }
 
+// MarkSandboxReady marks a sandbox as ready
+func (m *Manager) MarkSandboxReady(ctx context.Context, sandboxID string) error {
+	return m.store.MarkSandboxReady(ctx, sandboxID)
+}
+
+// GetSandboxReadyStatus gets the ready status of a sandbox
+func (m *Manager) GetSandboxReadyStatus(ctx context.Context, sandboxID string) (bool, error) {
+	return m.store.GetSandboxReadyStatus(ctx, sandboxID)
+}
+
 // populateAll warms up all configured templates
 func (m *Manager) populateAll(ctx context.Context) {
 	for _, cfg := range m.config.Templates {

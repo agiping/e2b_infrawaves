@@ -119,6 +119,8 @@ func main() {
 	router.GET("/warmup/acquire", handlers.AcquireSandbox)
 	router.GET("/warmup/status", handlers.GetPoolStatus)
 	router.GET("/warmup/sandboxes", handlers.GetPoolSandboxes)
+	router.POST("/warmup/ready", handlers.MarkSandboxReady)
+	router.GET("/warmup/ready", handlers.GetSandboxReadyStatus)
 
 	router.POST("/warmup/start", handlers.ConfigTemplate)
 	router.DELETE("/warmup/stop", handlers.RemoveTemplateConfig)

@@ -90,6 +90,7 @@ func (s *Store) AddToPool(ctx context.Context, templateID string, sandboxID stri
 		"end_time", endTime.Format(time.RFC3339),
 		"template_id", templateID,
 		"created_at", time.Now().Format(time.RFC3339),
+		"ready", "false",
 	)
 
 	pipe.HIncrBy(ctx, s.getStatsKey(templateID), "available", 1)
@@ -111,34 +112,87 @@ func (s *Store) PopFromPool(ctx context.Context, templateID string) (sandboxID s
 	poolKey := s.getPoolKey(templateID)
 	now := time.Now().Unix()
 
-	for {
-		result, err := s.redisClient.ZPopMin(ctx, poolKey, 1).Result()
-		if err != nil {
-			if err == redis.Nil {
-				return "", time.Time{}, ErrPoolEmpty
-			}
-			return "", time.Time{}, fmt.Errorf("failed to pop from pool: %w", err)
-		}
-
-		if len(result) == 0 {
+	members, err := s.redisClient.ZRangeByScoreWithScores(ctx, poolKey, &redis.ZRangeBy{
+		Min: fmt.Sprintf("(%d", now),
+		Max: "+inf",
+	}).Result()
+	if err != nil {
+		if err == redis.Nil {
 			return "", time.Time{}, ErrPoolEmpty
 		}
+		return "", time.Time{}, fmt.Errorf("failed to get sandboxes from pool: %w", err)
+	}
 
-		sandboxID := result[0].Member.(string)
-		endTimeUnix := int64(result[0].Score)
+	if len(members) == 0 {
+		return "", time.Time{}, ErrPoolEmpty
+	}
 
-		if endTimeUnix <= now {
-			s.DeleteSandbox(ctx, templateID, sandboxID)
+	var readySandboxID string
+	var readyEndTime time.Time
+	var earliestSandboxID string
+	var earliestEndTime time.Time
+	var earliestCreatedAt time.Time
+	earliestFound := false
+
+	for _, member := range members {
+		sandboxID := member.Member.(string)
+		endTimeUnix := int64(member.Score)
+
+		ttlKey := s.getTTLKey(sandboxID)
+
+		ready, err := s.redisClient.HGet(ctx, ttlKey, "ready").Result()
+		if err != nil && err != redis.Nil {
 			continue
 		}
 
-		endTime = time.Unix(endTimeUnix, 0)
+		createdAtStr, err := s.redisClient.HGet(ctx, ttlKey, "created_at").Result()
+		if err != nil && err != redis.Nil {
+			continue
+		}
 
-		s.redisClient.HIncrBy(ctx, s.getStatsKey(templateID), "available", -1)
-		s.redisClient.Del(ctx, s.getTTLKey(sandboxID))
-
-		return sandboxID, endTime, nil
+		if ready == "true" {
+			if readySandboxID == "" {
+				readySandboxID = sandboxID
+				readyEndTime = time.Unix(endTimeUnix, 0)
+			}
+		} else {
+			if createdAtStr != "" {
+				createdAt, parseErr := time.Parse(time.RFC3339, createdAtStr)
+				if parseErr == nil {
+					if !earliestFound || createdAt.Before(earliestCreatedAt) {
+						earliestSandboxID = sandboxID
+						earliestEndTime = time.Unix(endTimeUnix, 0)
+						earliestCreatedAt = createdAt
+						earliestFound = true
+					}
+				}
+			}
+		}
 	}
+
+	var selectedSandboxID string
+	var selectedEndTime time.Time
+
+	if readySandboxID != "" {
+		selectedSandboxID = readySandboxID
+		selectedEndTime = readyEndTime
+	} else if earliestFound {
+		selectedSandboxID = earliestSandboxID
+		selectedEndTime = earliestEndTime
+	} else {
+		return "", time.Time{}, ErrPoolEmpty
+	}
+
+	pipe := s.redisClient.Pipeline()
+	pipe.ZRem(ctx, poolKey, selectedSandboxID)
+	pipe.Del(ctx, s.getTTLKey(selectedSandboxID))
+	pipe.HIncrBy(ctx, s.getStatsKey(templateID), "available", -1)
+	_, err = pipe.Exec(ctx)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to remove sandbox from pool: %w", err)
+	}
+
+	return selectedSandboxID, selectedEndTime, nil
 }
 
 // GetSandboxTTL gets the TTL information for a sandbox
@@ -166,6 +220,48 @@ func (s *Store) GetSandboxTTL(ctx context.Context, sandboxID string) (templateID
 	}
 
 	return templateID, endTime, nil
+}
+
+// GetSandboxReadyStatus gets the ready status of a sandbox
+func (s *Store) GetSandboxReadyStatus(ctx context.Context, sandboxID string) (bool, error) {
+	if s.redisClient == nil {
+		return false, fmt.Errorf("redis client is not initialized")
+	}
+
+	ttlKey := s.getTTLKey(sandboxID)
+	ready, err := s.redisClient.HGet(ctx, ttlKey, "ready").Result()
+	if err != nil {
+		if err == redis.Nil {
+			return false, ErrSandboxNotFound
+		}
+		return false, fmt.Errorf("failed to get ready status: %w", err)
+	}
+
+	return ready == "true", nil
+}
+
+// MarkSandboxReady marks a sandbox as ready in the pool
+func (s *Store) MarkSandboxReady(ctx context.Context, sandboxID string) error {
+	if s.redisClient == nil {
+		return fmt.Errorf("redis client is not initialized")
+	}
+
+	ttlKey := s.getTTLKey(sandboxID)
+
+	exists, err := s.redisClient.Exists(ctx, ttlKey).Result()
+	if err != nil {
+		return fmt.Errorf("failed to check sandbox existence: %w", err)
+	}
+	if exists == 0 {
+		return ErrSandboxNotFound
+	}
+
+	err = s.redisClient.HSet(ctx, ttlKey, "ready", "true").Err()
+	if err != nil {
+		return fmt.Errorf("failed to mark sandbox as ready: %w", err)
+	}
+
+	return nil
 }
 
 // DeleteSandbox removes a sandbox from the pool
@@ -236,7 +332,6 @@ func (s *Store) GetAllSandboxIDs(ctx context.Context, templateID string) ([]stri
 		Min: fmt.Sprintf("(%d", now),
 		Max: "+inf",
 	}).Result()
-
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +359,6 @@ func (s *Store) GetAllSandboxInfos(ctx context.Context, templateID string) ([]Sa
 		Min: fmt.Sprintf("(%d", now),
 		Max: "+inf",
 	}).Result()
-
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +411,6 @@ func (s *Store) CleanExpiredSandboxes(ctx context.Context, templateID string) er
 		Min: "-inf",
 		Max: fmt.Sprintf("%d", now),
 	}).Result()
-
 	if err != nil {
 		return err
 	}

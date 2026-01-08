@@ -298,3 +298,82 @@ func (h *Handlers) GetPoolSandboxes(c *gin.Context) {
 		"sandboxes":   sandboxes,
 	})
 }
+
+// MarkSandboxReady marks a sandbox as ready
+func (h *Handlers) MarkSandboxReady(c *gin.Context) {
+	sandboxID := c.Query("sandbox_id")
+	if sandboxID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "sandbox_id is required",
+		})
+		return
+	}
+
+	if err := h.warmupManager.MarkSandboxReady(c.Request.Context(), sandboxID); err != nil {
+		if err == warmup.ErrSandboxNotFound {
+			c.JSON(http.StatusNotFound, gin.H{
+				"code":    404,
+				"message": fmt.Sprintf("sandbox '%s' not found in pool", sandboxID),
+			})
+			return
+		}
+
+		zap.L().Error("failed to mark sandbox as ready",
+			zap.String("sandbox_id", sandboxID),
+			zap.Error(err),
+		)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"code":    500,
+			"message": "failed to mark sandbox as ready",
+			"details":  err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":      200,
+		"message":   "sandbox marked as ready",
+		"sandbox_id": sandboxID,
+	})
+}
+
+// GetSandboxReadyStatus gets the ready status of a sandbox
+func (h *Handlers) GetSandboxReadyStatus(c *gin.Context) {
+	sandboxID := c.Query("sandbox_id")
+	if sandboxID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"code":    400,
+			"message": "sandbox_id is required",
+		})
+		return
+	}
+
+	ready, err := h.warmupManager.GetSandboxReadyStatus(c.Request.Context(), sandboxID)
+	if err != nil {
+		if err == warmup.ErrSandboxNotFound {
+			c.JSON(http.StatusNotFound, gin.H{
+				"code":    404,
+				"message": fmt.Sprintf("sandbox '%s' not found in pool", sandboxID),
+			})
+			return
+		}
+
+		zap.L().Error("failed to get sandbox ready status",
+			zap.String("sandbox_id", sandboxID),
+			zap.Error(err),
+		)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"code":    500,
+			"message": "failed to get sandbox ready status",
+			"details":  err.Error(),
+		})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"code":      200,
+		"sandbox_id": sandboxID,
+		"ready":      ready,
+	})
+}

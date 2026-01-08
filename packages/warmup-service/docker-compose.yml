@@ -5,7 +5,7 @@ services:
     build:
       context: ../..
       dockerfile: packages/warmup-service/Dockerfile
-    image: mp-bp-cn-shanghai.cr.volces.com/e2b/warmup-service:latest
+    image: mp-bp-cn-shanghai.cr.volces.com/e2b/warmup-service:prod
     container_name: warmup-service
     env_file:
       - .env
