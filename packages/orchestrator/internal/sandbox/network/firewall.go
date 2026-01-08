@@ -236,5 +236,25 @@ func (fw *Firewall) ResetBlockedCustom() error {
 
 // ResetAllowedCustom resets allow set back to original ranges.
 func (fw *Firewall) ResetAllowedCustom() error {
-	return nil
+	// Allow access to specific IP addresses only
+	// Use /32 CIDR to allow only a single IP address
+	allowedRanges := []string{
+		"172.31.16.20/32", // Allow access to specific service IP
+		"10.51.6.30/32",   // Allow access to another specific service IP
+	}
+
+	if len(allowedRanges) == 0 {
+		return nil
+	}
+
+	initData, err := set.AddressStringsToSetData(allowedRanges)
+	if err != nil {
+		return fmt.Errorf("parse initial allow CIDRs: %w", err)
+	}
+
+	if err := fw.allowSet.ClearAndAddElements(fw.conn, initData); err != nil {
+		return err
+	}
+
+	return fw.conn.Flush()
 }
