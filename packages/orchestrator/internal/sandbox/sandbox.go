@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
@@ -27,8 +29,13 @@ import (
 	"github.com/e2b-dev/infra/packages/orchestrator/internal/sandbox/template"
 	"github.com/e2b-dev/infra/packages/orchestrator/internal/sandbox/uffd"
 	"github.com/e2b-dev/infra/packages/orchestrator/internal/template/metadata"
+	"github.com/e2b-dev/infra/packages/shared/pkg/consts"
 	featureflags "github.com/e2b-dev/infra/packages/shared/pkg/feature-flags"
+	"github.com/e2b-dev/infra/packages/shared/pkg/grpc"
+	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/envd/process"
+	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/envd/process/processconnect"
 	"github.com/e2b-dev/infra/packages/shared/pkg/grpc/orchestrator"
+	"github.com/e2b-dev/infra/packages/shared/pkg/logger"
 	sbxlogger "github.com/e2b-dev/infra/packages/shared/pkg/logger/sandbox"
 	"github.com/e2b-dev/infra/packages/shared/pkg/storage"
 	"github.com/e2b-dev/infra/packages/shared/pkg/storage/header"
@@ -591,6 +598,13 @@ func (f *Factory) ResumeSandbox(
 
 	telemetry.ReportEvent(execCtx, "envd initialized")
 
+	if err := sbx.updateLogCollectorConfig(execCtx); err != nil {
+		zap.L().Warn("failed to update log-collector config",
+			logger.WithSandboxID(sbx.Runtime.SandboxID),
+			zap.Error(err),
+		)
+	}
+
 	go sbx.Checks.Start(execCtx)
 
 	go func() {
@@ -1056,4 +1070,126 @@ func (f *Factory) GetEnvdInitRequestTimeout(ctx context.Context) time.Duration {
 	}
 
 	return time.Duration(envdInitRequestTimeoutMs) * time.Millisecond
+}
+
+func (s *Sandbox) updateLogCollectorConfig(ctx context.Context) error {
+	ctx, span := tracer.Start(ctx, "update-logcollector-config")
+	defer span.End()
+
+	script := `python3 << 'PYTHON_SCRIPT'
+import os, re, sys
+from pathlib import Path
+
+config_path = Path('/usr/local/logcollector/etc/logcollector.yml')
+sandbox_id = os.environ.get('E2B_SANDBOX_ID')
+
+if not sandbox_id:
+    print("Warning: E2B_SANDBOX_ID not set, skipping log-collector config update", file=sys.stderr)
+    sys.exit(0)
+
+if not config_path.exists():
+    print(f"Info: Config file not found: {config_path}, log-collector may not be installed, skipping update", file=sys.stderr)
+    sys.exit(0)
+
+os.chmod(config_path, 0o755)
+
+with open(config_path, 'r') as f:
+    content = f.read()
+
+if 'processors:' in content:
+    if 'sandbox_id:' in content:
+        content = re.sub(r'sandbox_id:\s*.*', f'sandbox_id: {sandbox_id}', content)
+    else:
+        if not content.rstrip().endswith('\n'):
+            content += '\n'
+        content += '  - add_kvs:\n'
+        content += '      fields:\n'
+        content += f'        sandbox_id: {sandbox_id}\n'
+else:
+    if not content.rstrip().endswith('\n'):
+        content += '\n'
+    content += 'processors:\n'
+    content += '  - add_kvs:\n'
+    content += '      fields:\n'
+    content += f'        sandbox_id: {sandbox_id}\n'
+
+with open(config_path, 'w') as f:
+    f.write(content)
+
+print(f"Updated {config_path} with sandbox_id: {sandbox_id}")
+PYTHON_SCRIPT
+`
+
+	command := script
+
+	sandboxIP := s.Slot.HostIPString()
+	address := fmt.Sprintf("http://%s:%d", sandboxIP, consts.DefaultEnvdServerPort)
+	accessToken := s.Config.Envd.AccessToken
+
+	hc := http.Client{
+		Timeout: 30 * time.Second,
+	}
+	processC := processconnect.NewProcessClient(&hc, address)
+
+	runCmdReq := connect.NewRequest(&process.StartRequest{
+		Process: &process.ProcessConfig{
+			Cmd: "/bin/bash",
+			Args: []string{
+				"-c", command,
+			},
+			Envs: map[string]string{
+				"E2B_SANDBOX_ID": s.Runtime.SandboxID,
+			},
+		},
+	})
+
+	if accessToken != nil {
+		runCmdReq.Header().Set("X-Access-Token", *accessToken)
+	}
+	grpc.SetSandboxHeader(runCmdReq.Header(), address, s.Runtime.SandboxID)
+	grpc.SetUserHeader(runCmdReq.Header(), "root")
+
+	processCtx, processCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer processCancel()
+
+	commandStream, err := processC.Start(processCtx, runCmdReq)
+	if err != nil {
+		return fmt.Errorf("failed to start process: %w", err)
+	}
+	defer commandStream.Close()
+
+	var stdout, stderr strings.Builder
+	for commandStream.Receive() {
+		msg := commandStream.Msg()
+		if msg.GetEvent() == nil {
+			continue
+		}
+
+		if data := msg.GetEvent().GetData(); data != nil {
+			if len(data.GetStdout()) > 0 {
+				stdout.Write(data.GetStdout())
+			}
+			if len(data.GetStderr()) > 0 {
+				stderr.Write(data.GetStderr())
+			}
+		}
+
+		if end := msg.GetEvent().GetEnd(); end != nil {
+			if end.GetExitCode() != 0 {
+				return fmt.Errorf("script failed with exit code %d: %s", end.GetExitCode(), stderr.String())
+			}
+			break
+		}
+	}
+
+	if err := commandStream.Err(); err != nil {
+		return fmt.Errorf("command stream error: %w", err)
+	}
+
+	zap.L().Info("updated log-collector config",
+		logger.WithSandboxID(s.Runtime.SandboxID),
+		zap.String("stdout", stdout.String()),
+	)
+
+	return nil
 }
