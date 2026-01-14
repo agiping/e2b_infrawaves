@@ -16,6 +16,15 @@ type Config struct {
 	LockTimeout        time.Duration
 }
 
+// TeamConfig contains team-specific warmup configuration
+type TeamConfig struct {
+	TeamID            string
+	APIKey            string
+	Templates         []TemplateWarmupConfig
+	DefaultPoolSize   int
+	KeepAliveDuration time.Duration
+}
+
 // TemplateWarmupConfig contains template-specific warmup configuration
 type TemplateWarmupConfig struct {
 	TemplateID         string

@@ -13,25 +13,40 @@ import (
 	"github.com/google/uuid"
 )
 
-// E2BAPIClient implements E2B API client for warmup interfaces
+const contextAPIKeyKey = "e2b_api_key"
+
+func WithAPIKey(ctx context.Context, apiKey string) context.Context {
+	return context.WithValue(ctx, contextAPIKeyKey, apiKey)
+}
+
+func GetAPIKeyFromContext(ctx context.Context) (string, bool) {
+	apiKey, ok := ctx.Value(contextAPIKeyKey).(string)
+	return apiKey, ok
+}
+
 type E2BAPIClient struct {
 	baseURL    string
-	apiKey     string
+	defaultAPIKey string
 	httpClient *http.Client
 }
 
-// NewE2BAPIClient creates a new E2B API client
-func NewE2BAPIClient(baseURL, apiKey string) *E2BAPIClient {
+func NewE2BAPIClient(baseURL, defaultAPIKey string) *E2BAPIClient {
 	return &E2BAPIClient{
 		baseURL: baseURL,
-		apiKey:  apiKey,
+		defaultAPIKey: defaultAPIKey,
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
 	}
 }
 
-// CreateSandbox implements warmup.SandboxCreator interface
+func (c *E2BAPIClient) getAPIKey(ctx context.Context) string {
+	if apiKey, ok := GetAPIKeyFromContext(ctx); ok && apiKey != "" {
+		return apiKey
+	}
+	return c.defaultAPIKey
+}
+
 func (c *E2BAPIClient) CreateSandbox(
 	ctx context.Context,
 	sandboxID, executionID, alias string,
@@ -55,7 +70,7 @@ func (c *E2BAPIClient) CreateSandbox(
 		timeoutSeconds = int(time.Until(endTime).Seconds())
 	}
 	if timeoutSeconds <= 0 {
-		timeoutSeconds = 3600 // Default 1 hour
+		timeoutSeconds = 3600
 	}
 
 	body := map[string]interface{}{
@@ -77,7 +92,7 @@ func (c *E2BAPIClient) CreateSandbox(
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Set("X-API-Key", c.apiKey)
+	req.Header.Set("X-API-Key", c.getAPIKey(ctx))
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
@@ -99,16 +114,12 @@ func (c *E2BAPIClient) CreateSandbox(
 	return sandboxResp, nil
 }
 
-// GetTemplateBuild implements warmup.TemplateBuildInfoGetter interface
 func (c *E2BAPIClient) GetTemplateBuild(ctx context.Context, templateID string, teamID string) (queries.EnvBuild, error) {
-	// Verify template exists by attempting to create a sandbox with minimal timeout
-	// If template doesn't exist, this will return 404
-	// We immediately delete the sandbox after verification to avoid wasting resources
 	url := fmt.Sprintf("%s/sandboxes", c.baseURL)
 
 	body := map[string]interface{}{
 		"templateID": templateID,
-		"timeout":    1, // Minimal timeout just for validation
+		"timeout":    1,
 	}
 
 	jsonBody, err := json.Marshal(body)
@@ -121,7 +132,7 @@ func (c *E2BAPIClient) GetTemplateBuild(ctx context.Context, templateID string, 
 		return queries.EnvBuild{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Set("X-API-Key", c.apiKey)
+	req.Header.Set("X-API-Key", c.getAPIKey(ctx))
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
@@ -140,11 +151,8 @@ func (c *E2BAPIClient) GetTemplateBuild(ctx context.Context, templateID string, 
 		return queries.EnvBuild{}, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
 
-	// Parse response to get sandbox ID
 	var sandboxResp map[string]interface{}
 	if err := json.Unmarshal(bodyBytes, &sandboxResp); err != nil {
-		// If we can't parse, template exists but we can't get sandbox ID
-		// This is acceptable for validation purposes
 		return queries.EnvBuild{
 			ID:        uuid.New(),
 			EnvID:     templateID,
@@ -153,7 +161,6 @@ func (c *E2BAPIClient) GetTemplateBuild(ctx context.Context, templateID string, 
 		}, nil
 	}
 
-	// Extract sandbox ID and immediately delete it
 	sandboxID, ok := sandboxResp["sandboxID"].(string)
 	if !ok {
 		if id, ok := sandboxResp["sandbox_id"].(string); ok {
@@ -161,12 +168,10 @@ func (c *E2BAPIClient) GetTemplateBuild(ctx context.Context, templateID string, 
 		}
 	}
 
-	// Delete the sandbox immediately since we only created it for validation
 	if sandboxID != "" {
-		_ = c.DeleteSandbox(ctx, sandboxID) // Ignore delete errors
+		_ = c.DeleteSandbox(ctx, sandboxID)
 	}
 
-	// Template exists, return a valid build structure
 	return queries.EnvBuild{
 		ID:        uuid.New(),
 		EnvID:     templateID,
@@ -175,7 +180,6 @@ func (c *E2BAPIClient) GetTemplateBuild(ctx context.Context, templateID string, 
 	}, nil
 }
 
-// GetLatestTemplateBuilds implements warmup.TemplateBuildInfoGetter interface
 func (c *E2BAPIClient) GetLatestTemplateBuilds(ctx context.Context, templateID string, limit int) ([]queries.EnvBuild, error) {
 	build, err := c.GetTemplateBuild(ctx, templateID, "")
 	if err != nil {
@@ -184,7 +188,6 @@ func (c *E2BAPIClient) GetLatestTemplateBuilds(ctx context.Context, templateID s
 	return []queries.EnvBuild{build}, nil
 }
 
-// UpdateSandboxTTL implements warmup.SandboxTTLUpdater interface
 func (c *E2BAPIClient) UpdateSandboxTTL(ctx context.Context, sandboxID string, endTime time.Time) error {
 	url := fmt.Sprintf("%s/sandboxes/%s/timeout", c.baseURL, sandboxID)
 
@@ -207,7 +210,7 @@ func (c *E2BAPIClient) UpdateSandboxTTL(ctx context.Context, sandboxID string, e
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Set("X-API-Key", c.apiKey)
+	req.Header.Set("X-API-Key", c.getAPIKey(ctx))
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
@@ -224,7 +227,6 @@ func (c *E2BAPIClient) UpdateSandboxTTL(ctx context.Context, sandboxID string, e
 	return nil
 }
 
-// DeleteSandbox deletes a sandbox via E2B API
 func (c *E2BAPIClient) DeleteSandbox(ctx context.Context, sandboxID string) error {
 	url := fmt.Sprintf("%s/sandboxes/%s", c.baseURL, sandboxID)
 
@@ -233,7 +235,7 @@ func (c *E2BAPIClient) DeleteSandbox(ctx context.Context, sandboxID string) erro
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
-	req.Header.Set("X-API-Key", c.apiKey)
+	req.Header.Set("X-API-Key", c.getAPIKey(ctx))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

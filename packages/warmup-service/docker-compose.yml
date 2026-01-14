@@ -5,20 +5,23 @@ services:
     build:
       context: ../..
       dockerfile: packages/warmup-service/Dockerfile
-    image: mp-bp-cn-shanghai.cr.volces.com/e2b/warmup-service:prod
+    image: mp-bp-cn-shanghai.cr.volces.com/e2b/warmup-service:api-key
     container_name: warmup-service
     env_file:
       - .env
     ports:
       - "8080:8080"
     environment:
-      # Redis 配置（使用外部 Redis）
+      # Redis 配置
       REDIS_URL: "${REDIS_URL:-redis://10.128.115.119:6379}"
       
       # E2B API 配置
       E2B_API_URL: "${E2B_API_URL:-http://10.128.115.118:3000}"
       E2B_API_KEY: "${E2B_API_KEY:-}"
       
+      # Database 配置（用于 API key 验证）
+      POSTGRES_CONNECTION_STRING: "${POSTGRES_CONNECTION_STRING:-postgresql://e2b:Galaxy123@192.168.161.240:5432/e2b-prod?sslmode=disable}"
+
       # Warmup 配置（WARMUP_TEMPLATES 可选，可通过 API 动态添加）
       WARMUP_TEMPLATES: "${WARMUP_TEMPLATES:-}"
       WARMUP_DEFAULT_POOL_SIZE: "${WARMUP_DEFAULT_POOL_SIZE:-10}"

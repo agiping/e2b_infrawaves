@@ -16,17 +16,48 @@ import (
 type Handlers struct {
 	warmupManager *warmup.Manager
 	e2bClient     *E2BAPIClient
+	authService   *AuthService
+	e2bAPIURL     string
 }
 
-func NewHandlers(warmupManager *warmup.Manager, e2bClient *E2BAPIClient) *Handlers {
+func NewHandlers(warmupManager *warmup.Manager, e2bClient *E2BAPIClient, authService *AuthService, e2bAPIURL string) *Handlers {
 	return &Handlers{
 		warmupManager: warmupManager,
 		e2bClient:     e2bClient,
+		authService:   authService,
+		e2bAPIURL:     e2bAPIURL,
 	}
+}
+
+// getTeamIDFromRequest extracts and validates API key, returns teamID and adds API key to context
+func (h *Handlers) getTeamIDFromRequest(c *gin.Context) (string, error) {
+	apiKey := ExtractAPIKeyFromRequest(c.Request)
+	if apiKey == "" {
+		return "", fmt.Errorf("X-API-Key header is required")
+	}
+
+	team, err := h.authService.GetTeamFromAPIKey(c.Request.Context(), apiKey)
+	if err != nil {
+		return "", fmt.Errorf("invalid API key: %w", err)
+	}
+
+	// Add API key to context for isolation (so we don't need to extract it again)
+	c.Request = c.Request.WithContext(warmup.WithAPIKey(c.Request.Context(), apiKey))
+
+	return team.ID.String(), nil
 }
 
 // AcquireSandbox acquires sandbox(es) from the warmup pool
 func (h *Handlers) AcquireSandbox(c *gin.Context) {
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
 	templateID := c.Query("template_id")
 	if templateID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -58,8 +89,11 @@ func (h *Handlers) AcquireSandbox(c *gin.Context) {
 
 	timeout := time.Duration(timeoutSeconds) * time.Second
 
+	// API key is already in context from getTeamIDFromRequest
+	ctx := c.Request.Context()
+
 	if count == 1 {
-		sandboxID, err := h.warmupManager.AcquireSandbox(c.Request.Context(), templateID, timeout)
+		sandboxID, err := h.warmupManager.AcquireSandbox(ctx, teamID, templateID, timeout)
 		if err != nil {
 			if err == warmup.ErrPoolEmpty {
 				c.JSON(http.StatusNotFound, gin.H{
@@ -88,7 +122,8 @@ func (h *Handlers) AcquireSandbox(c *gin.Context) {
 			"from_warmup": true,
 		})
 	} else {
-		sandboxIDs, err := h.warmupManager.AcquireSandboxes(c.Request.Context(), templateID, count, timeout)
+		ctx := c.Request.Context()
+		sandboxIDs, err := h.warmupManager.AcquireSandboxes(ctx, teamID, templateID, count, timeout)
 		if err != nil {
 			zap.L().Error("failed to acquire sandboxes",
 				zap.String("template_id", templateID),
@@ -113,8 +148,16 @@ func (h *Handlers) AcquireSandbox(c *gin.Context) {
 	}
 }
 
-// GetPoolStatus gets the pool status
 func (h *Handlers) GetPoolStatus(c *gin.Context) {
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
 	templateID := c.Query("template_id")
 	if templateID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -124,7 +167,7 @@ func (h *Handlers) GetPoolStatus(c *gin.Context) {
 		return
 	}
 
-	status, err := h.warmupManager.GetPoolStatus(c.Request.Context(), templateID)
+	status, err := h.warmupManager.GetPoolStatus(c.Request.Context(), teamID, templateID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"code":    500,
@@ -142,8 +185,16 @@ func (h *Handlers) GetPoolStatus(c *gin.Context) {
 	})
 }
 
-// ConfigTemplate starts warmup for a template
 func (h *Handlers) ConfigTemplate(c *gin.Context) {
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
 	var req struct {
 		TemplateID string `json:"template_id" binding:"required"`
 		PoolSize   int    `json:"pool_size" binding:"required,min=1"`
@@ -163,13 +214,14 @@ func (h *Handlers) ConfigTemplate(c *gin.Context) {
 		PoolSize:   req.PoolSize,
 	}
 
-	if err := h.warmupManager.AddOrUpdateTemplateConfig(c.Request.Context(), cfg); err != nil {
+	apiKey := ExtractAPIKeyFromRequest(c.Request)
+	ctx := c.Request.Context()
+	if err := h.warmupManager.AddOrUpdateTemplateConfig(ctx, teamID, apiKey, cfg); err != nil {
 		zap.L().Error("failed to configure template",
 			zap.String("template_id", req.TemplateID),
 			zap.Error(err),
 		)
 
-		// Check if template not found
 		errMsg := err.Error()
 		if strings.Contains(errMsg, "template not found") ||
 			strings.Contains(errMsg, "not found") {
@@ -198,6 +250,15 @@ func (h *Handlers) ConfigTemplate(c *gin.Context) {
 
 // RemoveTemplateConfig removes the warmup configuration for a template
 func (h *Handlers) RemoveTemplateConfig(c *gin.Context) {
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
 	templateID := c.Query("template_id")
 	if templateID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -207,7 +268,7 @@ func (h *Handlers) RemoveTemplateConfig(c *gin.Context) {
 		return
 	}
 
-	if err := h.warmupManager.RemoveTemplateConfig(templateID); err != nil {
+	if err := h.warmupManager.RemoveTemplateConfig(teamID, templateID); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
 			"message": fmt.Sprintf("template config '%s' not found", templateID),
@@ -224,6 +285,15 @@ func (h *Handlers) RemoveTemplateConfig(c *gin.Context) {
 
 // GetTemplateConfig gets the template configuration
 func (h *Handlers) GetTemplateConfig(c *gin.Context) {
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
 	templateID := c.Query("template_id")
 	if templateID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -233,7 +303,13 @@ func (h *Handlers) GetTemplateConfig(c *gin.Context) {
 		return
 	}
 
-	cfg, err := h.warmupManager.GetTemplateConfig(templateID)
+	apiKey, _ := warmup.GetAPIKeyFromContext(c.Request.Context())
+	var cfg *warmup.TemplateWarmupConfig
+	if apiKey != "" {
+		cfg, err = h.warmupManager.GetTemplateConfigByAPIKey(apiKey, templateID)
+	} else {
+		cfg, err = h.warmupManager.GetTemplateConfig(teamID, templateID)
+	}
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{
 			"code":    404,
@@ -251,7 +327,22 @@ func (h *Handlers) GetTemplateConfig(c *gin.Context) {
 
 // GetAllTemplateConfigs gets all template configurations
 func (h *Handlers) GetAllTemplateConfigs(c *gin.Context) {
-	configs := h.warmupManager.GetAllTemplateConfigs()
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
+	apiKey, _ := warmup.GetAPIKeyFromContext(c.Request.Context())
+	var configs []warmup.TemplateWarmupConfig
+	if apiKey != "" {
+		configs = h.warmupManager.GetAllTemplateConfigsByAPIKey(apiKey)
+	} else {
+		configs = h.warmupManager.GetAllTemplateConfigs(teamID)
+	}
 
 	result := make([]gin.H, len(configs))
 	for i, cfg := range configs {
@@ -269,6 +360,15 @@ func (h *Handlers) GetAllTemplateConfigs(c *gin.Context) {
 
 // GetPoolSandboxes gets all sandbox details from the pool
 func (h *Handlers) GetPoolSandboxes(c *gin.Context) {
+	teamID, err := h.getTeamIDFromRequest(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"code":    401,
+			"message": err.Error(),
+		})
+		return
+	}
+
 	templateID := c.Query("template_id")
 	if templateID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
@@ -278,7 +378,8 @@ func (h *Handlers) GetPoolSandboxes(c *gin.Context) {
 		return
 	}
 
-	sandboxes, err := h.warmupManager.GetPoolSandboxes(c.Request.Context(), templateID)
+	// API key is already in context from getTeamIDFromRequest
+	sandboxes, err := h.warmupManager.GetPoolSandboxes(c.Request.Context(), teamID, templateID)
 	if err != nil {
 		zap.L().Error("failed to get pool sandboxes",
 			zap.String("template_id", templateID),

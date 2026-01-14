@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/e2b-dev/infra/packages/api/pkg/warmup"
+	sqlcdb "github.com/e2b-dev/infra/packages/db/client"
 	"github.com/e2b-dev/infra/packages/warmup-service/internal/api"
 	"github.com/e2b-dev/infra/packages/warmup-service/internal/config"
 )
@@ -75,6 +76,16 @@ func main() {
 	}
 	logger.Info("connected to redis")
 
+	os.Setenv("POSTGRES_CONNECTION_STRING", cfg.PostgresConnectionString)
+	sqlcDB, err := sqlcdb.NewClient(ctx)
+	if err != nil {
+		logger.Fatal("failed to connect to database", zap.Error(err))
+	}
+	defer sqlcDB.Close()
+	logger.Info("connected to database")
+
+	authService := api.NewAuthService(sqlcDB)
+
 	e2bClient := api.NewE2BAPIClient(cfg.E2BAPIURL, cfg.E2BAPIKey)
 
 	warmupConfig, err := warmup.ParseWarmupConfig(cfg.WarmupTemplates, cfg.DefaultPoolSize)
@@ -104,7 +115,6 @@ func main() {
 		e2bClient,
 		e2bClient,
 		e2bClient,
-		"",
 	)
 
 	warmupManager.Start(ctx)
@@ -114,7 +124,7 @@ func main() {
 	)
 
 	router := gin.Default()
-	handlers := api.NewHandlers(warmupManager, e2bClient)
+	handlers := api.NewHandlers(warmupManager, e2bClient, authService, cfg.E2BAPIURL)
 
 	router.GET("/warmup/acquire", handlers.AcquireSandbox)
 	router.GET("/warmup/status", handlers.GetPoolStatus)

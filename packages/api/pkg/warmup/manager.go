@@ -13,6 +13,19 @@ import (
 	"github.com/e2b-dev/infra/packages/shared/pkg/logger"
 )
 
+const contextAPIKeyKey = "e2b_api_key"
+
+// WithAPIKey adds API key to context
+func WithAPIKey(ctx context.Context, apiKey string) context.Context {
+	return context.WithValue(ctx, contextAPIKeyKey, apiKey)
+}
+
+// GetAPIKeyFromContext gets API key from context
+func GetAPIKeyFromContext(ctx context.Context) (string, bool) {
+	apiKey, ok := ctx.Value(contextAPIKeyKey).(string)
+	return apiKey, ok
+}
+
 type SandboxCreator interface {
 	CreateSandbox(
 		ctx context.Context,
@@ -55,7 +68,9 @@ type Manager struct {
 	buildInfoGetter TemplateBuildInfoGetter
 	ttlUpdater      SandboxTTLUpdater
 	sandboxDeleter  SandboxDeleter
-	teamID          string
+
+	// teamConfigs stores team-specific configurations
+	teamConfigs map[string]*TeamConfig
 
 	keepAliveManager *KeepAliveManager
 	replenishManager *ReplenishManager
@@ -71,7 +86,6 @@ func NewManager(
 	buildInfoGetter TemplateBuildInfoGetter,
 	ttlUpdater SandboxTTLUpdater,
 	sandboxDeleter SandboxDeleter,
-	teamID string,
 ) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -82,7 +96,7 @@ func NewManager(
 		buildInfoGetter: buildInfoGetter,
 		ttlUpdater:      ttlUpdater,
 		sandboxDeleter:  sandboxDeleter,
-		teamID:          teamID,
+		teamConfigs:     make(map[string]*TeamConfig),
 		ctx:             ctx,
 		cancel:          cancel,
 	}
@@ -95,17 +109,19 @@ func NewManager(
 
 // Start starts the manager
 func (m *Manager) Start(ctx context.Context) {
+	// Clear pools for all teams (legacy support for empty teamID)
 	templateIDs := make([]string, 0, len(m.config.Templates))
 	for _, cfg := range m.config.Templates {
 		templateIDs = append(templateIDs, cfg.TemplateID)
 	}
-	if err := m.store.ClearAllPools(ctx, templateIDs); err != nil {
-		zap.L().Warn("failed to clear pools on startup", zap.Error(err))
-	} else {
-		zap.L().Info("cleared all warmup pools on startup", zap.Int("templates", len(templateIDs)))
+	if len(templateIDs) > 0 {
+		if err := m.store.ClearAllPools(ctx, "", templateIDs); err != nil {
+			zap.L().Warn("failed to clear pools on startup", zap.Error(err))
+		} else {
+			zap.L().Info("cleared all warmup pools on startup", zap.Int("templates", len(templateIDs)))
+		}
+		m.populateAll(ctx, "")
 	}
-
-	m.populateAll(ctx)
 
 	go m.keepAliveManager.Start(m.ctx)
 	go m.replenishManager.Start(m.ctx)
@@ -117,6 +133,28 @@ func (m *Manager) Stop() {
 
 	ctx := context.Background()
 	m.mu.RLock()
+	// Clear pools for all teams (using API key for isolation)
+	for teamID, teamCfg := range m.teamConfigs {
+		templateIDs := make([]string, 0, len(teamCfg.Templates))
+		for _, cfg := range teamCfg.Templates {
+			templateIDs = append(templateIDs, cfg.TemplateID)
+		}
+		if len(templateIDs) > 0 {
+			// Use API key for pool isolation
+			apiKey := teamCfg.APIKey
+			if apiKey == "" {
+				apiKey = teamID // Legacy fallback
+			}
+			if err := m.store.ClearAllPools(ctx, apiKey, templateIDs); err != nil {
+				zap.L().Warn("failed to clear pools on shutdown",
+					zap.String("team_id", teamID),
+					zap.String("api_key", apiKey),
+					zap.Error(err),
+				)
+			}
+		}
+	}
+	// Legacy: clear pools for empty teamID
 	templateIDs := make([]string, 0, len(m.config.Templates))
 	for _, cfg := range m.config.Templates {
 		templateIDs = append(templateIDs, cfg.TemplateID)
@@ -124,7 +162,7 @@ func (m *Manager) Stop() {
 	m.mu.RUnlock()
 
 	if len(templateIDs) > 0 {
-		if err := m.store.ClearAllPools(ctx, templateIDs); err != nil {
+		if err := m.store.ClearAllPools(ctx, "", templateIDs); err != nil {
 			zap.L().Warn("failed to clear pools on shutdown", zap.Error(err))
 		} else {
 			zap.L().Info("cleared all warmup pools on shutdown", zap.Int("templates", len(templateIDs)))
@@ -135,16 +173,23 @@ func (m *Manager) Stop() {
 // AcquireSandbox acquires a sandbox from the warmup pool
 func (m *Manager) AcquireSandbox(
 	ctx context.Context,
-	templateID string,
+	teamID, templateID string,
 	timeout time.Duration,
 ) (sandboxID string, err error) {
-	sandboxID, _, err = m.store.PopFromPool(ctx, templateID)
+	// Extract API key from context for isolation
+	apiKey, _ := GetAPIKeyFromContext(ctx)
+	if apiKey == "" {
+		return "", fmt.Errorf("API key is required for warmup pool isolation")
+	}
+
+	sandboxID, _, err = m.store.PopFromPool(ctx, apiKey, templateID)
 	if err != nil {
 		if err == ErrPoolEmpty {
 			zap.L().Info("warmup pool is empty, falling back to direct sandbox creation",
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 			)
-			return m.createSandboxOnDemand(ctx, templateID, timeout)
+			return m.createSandboxOnDemand(ctx, teamID, templateID, timeout)
 		}
 		return "", fmt.Errorf("failed to pop from pool: %w", err)
 	}
@@ -155,18 +200,18 @@ func (m *Manager) AcquireSandbox(
 			logger.WithSandboxID(sandboxID),
 			zap.Error(err),
 		)
-		m.store.AddToPool(ctx, templateID, sandboxID, newEndTime)
+		m.store.AddToPool(ctx, apiKey, templateID, sandboxID, newEndTime)
 		return "", fmt.Errorf("failed to update sandbox TTL: %w", err)
 	}
 
-	go m.replenishPool(context.Background(), templateID)
+	go m.replenishPool(context.Background(), apiKey, templateID)
 
 	return sandboxID, nil
 }
 
 // createSandboxOnDemand creates a sandbox directly when pool is empty
-func (m *Manager) createSandboxOnDemand(ctx context.Context, templateID string, timeout time.Duration) (string, error) {
-	build, err := m.buildInfoGetter.GetTemplateBuild(ctx, templateID, m.teamID)
+func (m *Manager) createSandboxOnDemand(ctx context.Context, teamID, templateID string, timeout time.Duration) (string, error) {
+	build, err := m.buildInfoGetter.GetTemplateBuild(ctx, templateID, teamID)
 	if err != nil {
 		return "", fmt.Errorf("failed to get template build: %w", err)
 	}
@@ -181,7 +226,7 @@ func (m *Manager) createSandboxOnDemand(ctx context.Context, templateID string, 
 		sandboxID,
 		executionID,
 		templateID,
-		m.teamID,
+		teamID,
 		build,
 		map[string]string{"warmup": "true", "on_demand": "true"},
 		map[string]string{},
@@ -225,7 +270,7 @@ func (m *Manager) createSandboxOnDemand(ctx context.Context, templateID string, 
 // AcquireSandboxes acquires multiple sandboxes from the warmup pool
 func (m *Manager) AcquireSandboxes(
 	ctx context.Context,
-	templateID string,
+	teamID, templateID string,
 	count int,
 	timeout time.Duration,
 ) ([]string, error) {
@@ -233,16 +278,23 @@ func (m *Manager) AcquireSandboxes(
 		return nil, fmt.Errorf("count must be greater than 0")
 	}
 
+	// Extract API key from context for isolation
+	apiKey, _ := GetAPIKeyFromContext(ctx)
+	if apiKey == "" {
+		return nil, fmt.Errorf("API key is required for warmup pool isolation")
+	}
+
 	sandboxIDs := make([]string, 0, count)
 	acquiredFromPool := 0
 
 	for i := 0; i < count; i++ {
-		sandboxID, _, err := m.store.PopFromPool(ctx, templateID)
+		sandboxID, _, err := m.store.PopFromPool(ctx, apiKey, templateID)
 		if err != nil {
 			if err == ErrPoolEmpty {
 				break
 			}
 			zap.L().Warn("failed to pop from pool, continuing",
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 				zap.Int("acquired", len(sandboxIDs)),
 				zap.Error(err),
@@ -256,7 +308,7 @@ func (m *Manager) AcquireSandboxes(
 				logger.WithSandboxID(sandboxID),
 				zap.Error(err),
 			)
-			m.store.AddToPool(ctx, templateID, sandboxID, newEndTime)
+			m.store.AddToPool(ctx, apiKey, templateID, sandboxID, newEndTime)
 			continue
 		}
 
@@ -265,21 +317,23 @@ func (m *Manager) AcquireSandboxes(
 	}
 
 	if acquiredFromPool > 0 {
-		go m.replenishPool(context.Background(), templateID)
+		go m.replenishPool(context.Background(), apiKey, templateID)
 	}
 
 	remaining := count - len(sandboxIDs)
 	if remaining > 0 {
 		zap.L().Info("creating remaining sandboxes on demand",
+			zap.String("team_id", teamID),
 			zap.String("template_id", templateID),
 			zap.Int("from_pool", acquiredFromPool),
 			zap.Int("on_demand", remaining),
 		)
 
 		for i := 0; i < remaining; i++ {
-			sandboxID, err := m.createSandboxOnDemand(ctx, templateID, timeout)
+			sandboxID, err := m.createSandboxOnDemand(ctx, teamID, templateID, timeout)
 			if err != nil {
 				zap.L().Error("failed to create sandbox on demand",
+					zap.String("team_id", teamID),
 					zap.String("template_id", templateID),
 					zap.Int("attempt", i+1),
 					zap.Int("remaining", remaining),
@@ -296,6 +350,7 @@ func (m *Manager) AcquireSandboxes(
 	}
 
 	zap.L().Info("acquired sandboxes",
+		zap.String("team_id", teamID),
 		zap.String("template_id", templateID),
 		zap.Int("requested", count),
 		zap.Int("acquired", len(sandboxIDs)),
@@ -307,22 +362,52 @@ func (m *Manager) AcquireSandboxes(
 }
 
 // GetPoolStatus gets the pool status
-func (m *Manager) GetPoolStatus(ctx context.Context, templateID string) (*PoolStatus, error) {
-	size, err := m.store.GetPoolSize(ctx, templateID)
+func (m *Manager) GetPoolStatus(ctx context.Context, teamID, templateID string) (*PoolStatus, error) {
+	// Extract API key from context for isolation
+	apiKey, _ := GetAPIKeyFromContext(ctx)
+	if apiKey == "" {
+		return nil, fmt.Errorf("API key is required for warmup pool isolation")
+	}
+
+	size, err := m.store.GetPoolSize(ctx, apiKey, templateID)
 	if err != nil {
 		return nil, err
 	}
 
 	var targetSize int
-	for _, cfg := range m.config.Templates {
-		if cfg.TemplateID == templateID {
-			targetSize = cfg.PoolSize
+	m.mu.RLock()
+	found := false
+	// First, try to find config by API key
+	for _, teamCfg := range m.teamConfigs {
+		if teamCfg.APIKey == apiKey {
+			for _, cfg := range teamCfg.Templates {
+				if cfg.TemplateID == templateID {
+					targetSize = cfg.PoolSize
+					found = true
+					break
+				}
+			}
+			if !found && targetSize == 0 {
+				targetSize = teamCfg.DefaultPoolSize
+			}
 			break
 		}
 	}
-	if targetSize == 0 {
-		targetSize = m.config.DefaultPoolSize
+	
+	if !found {
+		// Legacy: check global config
+		for _, cfg := range m.config.Templates {
+			if cfg.TemplateID == templateID {
+				targetSize = cfg.PoolSize
+				found = true
+				break
+			}
+		}
+		if !found {
+			targetSize = m.config.DefaultPoolSize
+		}
 	}
+	m.mu.RUnlock()
 
 	return &PoolStatus{
 		TemplateID: templateID,
@@ -333,8 +418,13 @@ func (m *Manager) GetPoolStatus(ctx context.Context, templateID string) (*PoolSt
 }
 
 // GetPoolSandboxes gets all sandbox details from the pool
-func (m *Manager) GetPoolSandboxes(ctx context.Context, templateID string) ([]SandboxInfo, error) {
-	return m.store.GetAllSandboxInfos(ctx, templateID)
+func (m *Manager) GetPoolSandboxes(ctx context.Context, teamID, templateID string) ([]SandboxInfo, error) {
+	// Extract API key from context for isolation
+	apiKey, _ := GetAPIKeyFromContext(ctx)
+	if apiKey == "" {
+		return nil, fmt.Errorf("API key is required for warmup pool isolation")
+	}
+	return m.store.GetAllSandboxInfos(ctx, apiKey, templateID)
 }
 
 // MarkSandboxReady marks a sandbox as ready
@@ -347,20 +437,38 @@ func (m *Manager) GetSandboxReadyStatus(ctx context.Context, sandboxID string) (
 	return m.store.GetSandboxReadyStatus(ctx, sandboxID)
 }
 
-// populateAll warms up all configured templates
-func (m *Manager) populateAll(ctx context.Context) {
-	for _, cfg := range m.config.Templates {
-		go m.populateTemplate(ctx, cfg)
+// populateAll warms up all configured templates for a team
+func (m *Manager) populateAll(ctx context.Context, teamID string) {
+	m.mu.RLock()
+	teamCfg, exists := m.teamConfigs[teamID]
+	if exists {
+		for _, cfg := range teamCfg.Templates {
+			go m.populateTemplate(ctx, teamID, cfg)
+		}
+	} else {
+		// Legacy: use global config
+		for _, cfg := range m.config.Templates {
+			go m.populateTemplate(ctx, teamID, cfg)
+		}
 	}
+	m.mu.RUnlock()
 }
 
 // populateTemplate warms up sandboxes for a specific template
-func (m *Manager) populateTemplate(ctx context.Context, cfg TemplateWarmupConfig) {
-	m.warmupTemplate(ctx, cfg.TemplateID, cfg.PoolSize)
+func (m *Manager) populateTemplate(ctx context.Context, teamID string, cfg TemplateWarmupConfig) {
+	m.warmupTemplate(ctx, teamID, cfg.TemplateID, cfg.PoolSize)
 }
 
 // warmupTemplate warms up a template
-func (m *Manager) warmupTemplate(ctx context.Context, templateID string, count int) {
+func (m *Manager) warmupTemplate(ctx context.Context, apiKeyOrTeamID, templateID string, count int) {
+	// Extract API key from context for isolation, fallback to apiKeyOrTeamID if not in context
+	apiKey, _ := GetAPIKeyFromContext(ctx)
+	if apiKey == "" {
+		apiKey = apiKeyOrTeamID
+	}
+	// Use apiKeyOrTeamID as teamID for sandbox creation
+	teamID := apiKeyOrTeamID
+
 	created := 0
 	for i := 0; i < count; i++ {
 		select {
@@ -372,7 +480,7 @@ func (m *Manager) warmupTemplate(ctx context.Context, templateID string, count i
 		var locked bool
 		var err error
 		for retry := 0; retry < 3; retry++ {
-			locked, err = m.store.TryLock(ctx, templateID, m.config.LockTimeout)
+			locked, err = m.store.TryLock(ctx, apiKey, templateID, m.config.LockTimeout)
 			if err == nil && locked {
 				break
 			}
@@ -383,6 +491,7 @@ func (m *Manager) warmupTemplate(ctx context.Context, templateID string, count i
 
 		if err != nil {
 			zap.L().Error("failed to acquire lock for warmup",
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 				zap.Error(err),
 			)
@@ -391,15 +500,17 @@ func (m *Manager) warmupTemplate(ctx context.Context, templateID string, count i
 
 		if !locked {
 			zap.L().Debug("lock not acquired, skipping",
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 			)
 			continue
 		}
 
-		currentSize, err := m.store.GetPoolSize(ctx, templateID)
+		currentSize, err := m.store.GetPoolSize(ctx, apiKey, templateID)
 		if err == nil && currentSize >= count {
-			m.store.ReleaseLock(ctx, templateID)
+			m.store.ReleaseLock(ctx, apiKey, templateID)
 			zap.L().Info("pool already at target size",
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 				zap.Int("current_size", currentSize),
 				zap.Int("target_size", count),
@@ -407,61 +518,64 @@ func (m *Manager) warmupTemplate(ctx context.Context, templateID string, count i
 			return
 		}
 
-		sandbox, err := m.createWarmupSandbox(ctx, templateID)
+		sandbox, err := m.createWarmupSandbox(ctx, teamID, templateID)
 		if err != nil {
 			errMsg := err.Error()
-			// Check if template not found - if so, remove config and stop warmup
 			if strings.Contains(errMsg, "template not found") ||
 				strings.Contains(errMsg, "not found") ||
 				strings.Contains(errMsg, "404") {
 				zap.L().Warn("template not found during warmup, removing config",
+					zap.String("api_key", apiKey),
 					zap.String("template_id", templateID),
 					zap.Error(err),
 				)
-				m.store.ReleaseLock(ctx, templateID)
-				// Remove the template config to stop future warmup attempts
-				_ = m.RemoveTemplateConfig(templateID)
+				m.store.ReleaseLock(ctx, apiKey, templateID)
+				_ = m.RemoveTemplateConfig(teamID, templateID)
 				return
 			}
 
 			zap.L().Error("failed to create warmup sandbox",
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 				zap.Int("attempt", i+1),
 				zap.Int("total_needed", count),
 				zap.Error(err),
 			)
-			m.store.ReleaseLock(ctx, templateID)
+			m.store.ReleaseLock(ctx, apiKey, templateID)
 			continue
 		}
 
-		if err := m.store.AddToPool(ctx, templateID, sandbox.SandboxID, sandbox.EndTime); err != nil {
+		if err := m.store.AddToPool(ctx, apiKey, templateID, sandbox.SandboxID, sandbox.EndTime); err != nil {
 			zap.L().Error("failed to add sandbox to pool",
 				logger.WithSandboxID(sandbox.SandboxID),
 				zap.Error(err),
 			)
-			m.store.ReleaseLock(ctx, templateID)
+			m.store.ReleaseLock(ctx, apiKey, templateID)
 			continue
 		}
 
 		created++
 		zap.L().Info("warmup sandbox created and added to pool",
+			zap.String("api_key", apiKey),
 			zap.String("template_id", templateID),
 			logger.WithSandboxID(sandbox.SandboxID),
 			zap.Int("created", created),
 			zap.Int("target", count),
 		)
 
-		m.store.ReleaseLock(ctx, templateID)
+		m.store.ReleaseLock(ctx, apiKey, templateID)
 	}
 
 	if created < count {
 		zap.L().Warn("warmup completed with fewer sandboxes than requested",
+			zap.String("team_id", teamID),
 			zap.String("template_id", templateID),
 			zap.Int("created", created),
 			zap.Int("requested", count),
 		)
 	} else {
 		zap.L().Info("warmup completed successfully",
+			zap.String("team_id", teamID),
 			zap.String("template_id", templateID),
 			zap.Int("created", created),
 		)
@@ -469,8 +583,8 @@ func (m *Manager) warmupTemplate(ctx context.Context, templateID string, count i
 }
 
 // createWarmupSandbox creates a warmup sandbox
-func (m *Manager) createWarmupSandbox(ctx context.Context, templateID string) (*WarmupSandbox, error) {
-	build, err := m.buildInfoGetter.GetTemplateBuild(ctx, templateID, m.teamID)
+func (m *Manager) createWarmupSandbox(ctx context.Context, teamID, templateID string) (*WarmupSandbox, error) {
+	build, err := m.buildInfoGetter.GetTemplateBuild(ctx, templateID, teamID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get template build: %w", err)
 	}
@@ -478,20 +592,32 @@ func (m *Manager) createWarmupSandbox(ctx context.Context, templateID string) (*
 	sandboxID := fmt.Sprintf("warmup-%s", generateShortID())
 	executionID := generateShortID()
 	startTime := time.Now()
-	endTime := startTime.Add(m.config.KeepAliveDuration)
+	
+	// Get keep-alive duration from team config or use default
+	var keepAliveDuration time.Duration
+	m.mu.RLock()
+	teamCfg, exists := m.teamConfigs[teamID]
+	if exists && teamCfg.KeepAliveDuration > 0 {
+		keepAliveDuration = teamCfg.KeepAliveDuration
+	} else {
+		keepAliveDuration = m.config.KeepAliveDuration
+	}
+	m.mu.RUnlock()
+	
+	endTime := startTime.Add(keepAliveDuration)
 
 	sandboxResp, err := m.sandboxCreator.CreateSandbox(
 		ctx,
 		sandboxID,
 		executionID,
 		templateID,
-		m.teamID,
+		teamID,
 		build,
 		map[string]string{"warmup": "true"},
 		map[string]string{},
 		startTime,
 		endTime,
-		m.config.KeepAliveDuration,
+		keepAliveDuration,
 		false,
 		nil,
 		templateID,
@@ -528,25 +654,59 @@ func (m *Manager) createWarmupSandbox(ctx context.Context, templateID string) (*
 }
 
 // replenishPool replenishes a single pool
-func (m *Manager) replenishPool(ctx context.Context, templateID string) {
+func (m *Manager) replenishPool(ctx context.Context, apiKey, templateID string) {
 	var cfg TemplateWarmupConfig
 	found := false
-	for _, c := range m.config.Templates {
-		if c.TemplateID == templateID {
-			cfg = c
-			found = true
+	var teamID string
+	
+	m.mu.RLock()
+	// Find team config by API key
+	for tid, teamCfg := range m.teamConfigs {
+		if teamCfg.APIKey == apiKey {
+			teamID = tid
+			exists := false
+			for _, c := range teamCfg.Templates {
+				if c.TemplateID == templateID {
+					cfg = c
+					found = true
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				cfg = TemplateWarmupConfig{
+					TemplateID: templateID,
+					PoolSize:   teamCfg.DefaultPoolSize,
+				}
+			}
 			break
 		}
 	}
-
+	
+	// If teamID not found, use empty string
+	if teamID == "" {
+		teamID = ""
+	}
+	
 	if !found {
-		cfg = TemplateWarmupConfig{
-			TemplateID: templateID,
-			PoolSize:   m.config.DefaultPoolSize,
+		// Legacy: check global config
+		for _, c := range m.config.Templates {
+			if c.TemplateID == templateID {
+				cfg = c
+				found = true
+				break
+			}
+		}
+		if !found {
+			cfg = TemplateWarmupConfig{
+				TemplateID: templateID,
+				PoolSize:   m.config.DefaultPoolSize,
+			}
 		}
 	}
+	m.mu.RUnlock()
 
-	currentSize, err := m.store.GetPoolSize(ctx, templateID)
+	currentSize, err := m.store.GetPoolSize(ctx, apiKey, templateID)
 	if err != nil {
 		return
 	}
@@ -555,13 +715,22 @@ func (m *Manager) replenishPool(ctx context.Context, templateID string) {
 		return
 	}
 
-	m.warmupTemplate(ctx, templateID, 1)
+	backgroundCtx := WithAPIKey(ctx, apiKey)
+	if teamID == "" {
+		// If teamID not found, we can't create sandbox, skip warmup
+		zap.L().Warn("teamID not found for API key, skipping warmup",
+			zap.String("api_key", apiKey),
+			zap.String("template_id", templateID),
+		)
+		return
+	}
+	m.warmupTemplate(backgroundCtx, teamID, templateID, 1)
 }
 
-// AddOrUpdateTemplateConfig adds or updates template configuration
-func (m *Manager) AddOrUpdateTemplateConfig(ctx context.Context, cfg TemplateWarmupConfig) error {
+// AddOrUpdateTemplateConfig adds or updates template configuration for a team
+func (m *Manager) AddOrUpdateTemplateConfig(ctx context.Context, teamID string, apiKey string, cfg TemplateWarmupConfig) error {
 	// Validate template exists before adding configuration
-	_, err := m.buildInfoGetter.GetTemplateBuild(ctx, cfg.TemplateID, m.teamID)
+	_, err := m.buildInfoGetter.GetTemplateBuild(ctx, cfg.TemplateID, teamID)
 	if err != nil {
 		return fmt.Errorf("template not found: %w", err)
 	}
@@ -569,26 +738,90 @@ func (m *Manager) AddOrUpdateTemplateConfig(ctx context.Context, cfg TemplateWar
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// Find existing config by API key first
+	var teamCfg *TeamConfig
+	var configKey string
+	foundByAPIKey := false
+	for tid, cfg := range m.teamConfigs {
+		if cfg.APIKey == apiKey {
+			teamCfg = cfg
+			configKey = tid
+			foundByAPIKey = true
+			break
+		}
+	}
+
+	if !foundByAPIKey {
+		existingCfg, exists := m.teamConfigs[teamID]
+		if !exists {
+			teamCfg = &TeamConfig{
+				TeamID:            teamID,
+				APIKey:            apiKey,
+				Templates:         []TemplateWarmupConfig{},
+				DefaultPoolSize:   m.config.DefaultPoolSize,
+				KeepAliveDuration: m.config.KeepAliveDuration,
+			}
+			m.teamConfigs[teamID] = teamCfg
+			configKey = teamID
+		} else {
+			if existingCfg.APIKey != apiKey && existingCfg.APIKey != "" {
+				configKey = apiKey
+				teamCfg = &TeamConfig{
+					TeamID:            teamID,
+					APIKey:            apiKey,
+					Templates:         []TemplateWarmupConfig{},
+					DefaultPoolSize:   m.config.DefaultPoolSize,
+					KeepAliveDuration: m.config.KeepAliveDuration,
+				}
+				m.teamConfigs[configKey] = teamCfg
+			} else {
+				teamCfg = existingCfg
+				if apiKey != "" {
+					teamCfg.APIKey = apiKey
+				}
+				configKey = teamID
+			}
+		}
+	}
+
+	// Ensure teamCfg is not nil
+	if teamCfg == nil {
+		teamCfg = &TeamConfig{
+			TeamID:            teamID,
+			APIKey:            apiKey,
+			Templates:         []TemplateWarmupConfig{},
+			DefaultPoolSize:   m.config.DefaultPoolSize,
+			KeepAliveDuration: m.config.KeepAliveDuration,
+		}
+		if configKey == "" {
+			configKey = teamID
+		}
+		m.teamConfigs[configKey] = teamCfg
+	}
+
+	// Update or add template config
 	found := false
-	for i, c := range m.config.Templates {
+	for i, c := range teamCfg.Templates {
 		if c.TemplateID == cfg.TemplateID {
-			m.config.Templates[i] = cfg
+			teamCfg.Templates[i] = cfg
 			found = true
 			break
 		}
 	}
 
 	if !found {
-		m.config.Templates = append(m.config.Templates, cfg)
+		teamCfg.Templates = append(teamCfg.Templates, cfg)
 	}
 
 	if cfg.PoolSize == 0 {
-		cfg.PoolSize = m.config.DefaultPoolSize
+		cfg.PoolSize = teamCfg.DefaultPoolSize
 	}
 
-	currentSize, err := m.store.GetPoolSize(ctx, cfg.TemplateID)
+	// Use API key for pool size check
+	currentSize, err := m.store.GetPoolSize(ctx, apiKey, cfg.TemplateID)
 	if err != nil {
 		zap.L().Warn("failed to get pool size, will still populate",
+			zap.String("team_id", teamID),
 			zap.String("template_id", cfg.TemplateID),
 			zap.Error(err),
 		)
@@ -597,26 +830,35 @@ func (m *Manager) AddOrUpdateTemplateConfig(ctx context.Context, cfg TemplateWar
 	if currentSize < cfg.PoolSize {
 		needed := cfg.PoolSize - currentSize
 		zap.L().Info("populating template pool",
+			zap.String("team_id", teamID),
 			zap.String("template_id", cfg.TemplateID),
 			zap.Int("current_size", currentSize),
 			zap.Int("target_size", cfg.PoolSize),
-			zap.Int("needed", needed),
-		)
-		go m.warmupTemplate(m.ctx, cfg.TemplateID, needed)
+		zap.Int("needed", needed),
+	)
+	// Use team's API key for background warmup
+	backgroundCtx := ctx
+	if teamCfg.APIKey != "" {
+		backgroundCtx = WithAPIKey(m.ctx, teamCfg.APIKey)
+	}
+	go m.warmupTemplate(backgroundCtx, teamID, cfg.TemplateID, needed)
 	}
 
 	return nil
 }
 
-// RemoveTemplateConfig removes template configuration
-func (m *Manager) RemoveTemplateConfig(templateID string) error {
+// RemoveTemplateConfig removes template configuration for a team
+func (m *Manager) RemoveTemplateConfig(teamID, templateID string) error {
 	m.mu.Lock()
 	found := false
-	for i, c := range m.config.Templates {
-		if c.TemplateID == templateID {
-			m.config.Templates = append(m.config.Templates[:i], m.config.Templates[i+1:]...)
-			found = true
-			break
+	teamCfg, exists := m.teamConfigs[teamID]
+	if exists {
+		for i, c := range teamCfg.Templates {
+			if c.TemplateID == templateID {
+				teamCfg.Templates = append(teamCfg.Templates[:i], teamCfg.Templates[i+1:]...)
+				found = true
+				break
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -624,9 +866,19 @@ func (m *Manager) RemoveTemplateConfig(templateID string) error {
 	go func() {
 		ctx := context.Background()
 
-		sandboxIDs, err := m.store.GetAllSandboxIDs(ctx, templateID)
+		m.mu.RLock()
+		teamCfg, exists := m.teamConfigs[teamID]
+		apiKey := teamID
+		if exists && teamCfg.APIKey != "" {
+			apiKey = teamCfg.APIKey
+		}
+		m.mu.RUnlock()
+
+		sandboxIDs, err := m.store.GetAllSandboxIDs(ctx, apiKey, templateID)
 		if err != nil {
 			zap.L().Warn("failed to get sandbox IDs from pool",
+				zap.String("team_id", teamID),
+				zap.String("api_key", apiKey),
 				zap.String("template_id", templateID),
 				zap.Error(err),
 			)
@@ -648,13 +900,15 @@ func (m *Manager) RemoveTemplateConfig(templateID string) error {
 			}
 		}
 
-		if _, err := m.store.ClearPool(ctx, templateID); err != nil {
+		if _, err := m.store.ClearPool(ctx, apiKey, templateID); err != nil {
 			zap.L().Warn("failed to clear pool when removing template config",
+				zap.String("team_id", teamID),
 				zap.String("template_id", templateID),
 				zap.Error(err),
 			)
 		} else {
 			zap.L().Info("cleared pool when removing template config",
+				zap.String("team_id", teamID),
 				zap.String("template_id", templateID),
 				zap.Int("sandbox_count", len(sandboxIDs)),
 			)
@@ -663,21 +917,32 @@ func (m *Manager) RemoveTemplateConfig(templateID string) error {
 
 	if !found {
 		zap.L().Info("template config not found, but pool will be cleared",
+			zap.String("team_id", teamID),
 			zap.String("template_id", templateID),
 		)
 		return fmt.Errorf("template config not found: %s", templateID)
 	}
 
 	zap.L().Info("removed template config",
+		zap.String("team_id", teamID),
 		zap.String("template_id", templateID),
 	)
 	return nil
 }
 
-// GetTemplateConfig gets template configuration
-func (m *Manager) GetTemplateConfig(templateID string) (*TemplateWarmupConfig, error) {
+func (m *Manager) GetTemplateConfig(teamID, templateID string) (*TemplateWarmupConfig, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+
+	// First try by teamID
+	teamCfg, exists := m.teamConfigs[teamID]
+	if exists {
+		for _, c := range teamCfg.Templates {
+			if c.TemplateID == templateID {
+				return &c, nil
+			}
+		}
+	}
 
 	for _, c := range m.config.Templates {
 		if c.TemplateID == templateID {
@@ -688,11 +953,67 @@ func (m *Manager) GetTemplateConfig(templateID string) (*TemplateWarmupConfig, e
 	return nil, fmt.Errorf("template config not found: %s", templateID)
 }
 
-// GetAllTemplateConfigs gets all template configurations
-func (m *Manager) GetAllTemplateConfigs() []TemplateWarmupConfig {
+// GetTemplateConfigByAPIKey gets template configuration by API key
+func (m *Manager) GetTemplateConfigByAPIKey(apiKey, templateID string) (*TemplateWarmupConfig, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// Find config by API key for complete isolation
+	for _, teamCfg := range m.teamConfigs {
+		if teamCfg.APIKey == apiKey {
+			for _, c := range teamCfg.Templates {
+				if c.TemplateID == templateID {
+					return &c, nil
+				}
+			}
+			break
+		}
+	}
+
+	// Legacy: check global config
+	for _, c := range m.config.Templates {
+		if c.TemplateID == templateID {
+			return &c, nil
+		}
+	}
+
+	return nil, fmt.Errorf("template config not found: %s", templateID)
+}
+
+// GetAllTemplateConfigs gets all template configurations for a team
+func (m *Manager) GetAllTemplateConfigs(teamID string) []TemplateWarmupConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	// First try by teamID
+	teamCfg, exists := m.teamConfigs[teamID]
+	if exists {
+		configs := make([]TemplateWarmupConfig, len(teamCfg.Templates))
+		copy(configs, teamCfg.Templates)
+		return configs
+	}
+
+	// Legacy: return global config
+	configs := make([]TemplateWarmupConfig, len(m.config.Templates))
+	copy(configs, m.config.Templates)
+	return configs
+}
+
+// GetAllTemplateConfigsByAPIKey gets all template configurations by API key (for complete isolation)
+func (m *Manager) GetAllTemplateConfigsByAPIKey(apiKey string) []TemplateWarmupConfig {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	// Find config by API key for complete isolation
+	for _, teamCfg := range m.teamConfigs {
+		if teamCfg.APIKey == apiKey {
+			configs := make([]TemplateWarmupConfig, len(teamCfg.Templates))
+			copy(configs, teamCfg.Templates)
+			return configs
+		}
+	}
+
+	// Legacy: return global config
 	configs := make([]TemplateWarmupConfig, len(m.config.Templates))
 	copy(configs, m.config.Templates)
 	return configs

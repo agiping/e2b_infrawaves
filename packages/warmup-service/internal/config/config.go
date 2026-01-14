@@ -22,6 +22,9 @@ type Config struct {
 	// E2B API configuration
 	E2BAPIURL string `env:"E2B_API_URL" envDefault:"https://api.e2b.dev"`
 	E2BAPIKey string `env:"E2B_API_KEY" envDefault:""`
+
+	// Database configuration (for API key validation)
+	PostgresConnectionString string `env:"POSTGRES_CONNECTION_STRING" envDefault:""`
 }
 
 func Load() (Config, error) {
@@ -30,18 +33,13 @@ func Load() (Config, error) {
 		return cfg, fmt.Errorf("failed to parse config: %w", err)
 	}
 
-	// Validate configuration
-	if cfg.E2BAPIKey == "" {
-		return cfg, fmt.Errorf("E2B_API_KEY is required")
-	}
-
 	if cfg.RedisURL == "" && cfg.RedisClusterURL == "" {
 		return cfg, fmt.Errorf("REDIS_URL or REDIS_CLUSTER_URL is required")
 	}
 
-	// if cfg.WarmupTemplates == "" {
-	// 	return cfg, fmt.Errorf("WARMUP_TEMPLATES is required")
-	// }
+	if cfg.PostgresConnectionString == "" {
+		return cfg, fmt.Errorf("POSTGRES_CONNECTION_STRING is required for API key validation")
+	}
 
 	return cfg, nil
 }

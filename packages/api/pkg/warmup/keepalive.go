@@ -41,26 +41,48 @@ func (k *KeepAliveManager) Start(ctx context.Context) {
 	}
 }
 
-// refreshAllPools refreshes all pools
 func (k *KeepAliveManager) refreshAllPools(ctx context.Context) {
-	for _, cfg := range k.manager.config.Templates {
-		go k.refreshPool(ctx, cfg.TemplateID, cfg.KeepAliveDuration)
+	k.manager.mu.RLock()
+	for teamID, teamCfg := range k.manager.teamConfigs {
+		for _, cfg := range teamCfg.Templates {
+			keepAliveDuration := cfg.KeepAliveDuration
+			if keepAliveDuration == 0 {
+				keepAliveDuration = teamCfg.KeepAliveDuration
+			}
+			go k.refreshPool(ctx, teamID, cfg.TemplateID, keepAliveDuration)
+		}
 	}
+	for _, cfg := range k.manager.config.Templates {
+		go k.refreshPool(ctx, "", cfg.TemplateID, cfg.KeepAliveDuration)
+	}
+	k.manager.mu.RUnlock()
 }
 
-// refreshPool refreshes a single pool
-func (k *KeepAliveManager) refreshPool(ctx context.Context, templateID string, keepAliveDuration time.Duration) {
+func (k *KeepAliveManager) refreshPool(ctx context.Context, teamID, templateID string, keepAliveDuration time.Duration) {
 	if keepAliveDuration == 0 {
 		keepAliveDuration = k.manager.config.KeepAliveDuration
 	}
+
+	k.manager.mu.RLock()
+	teamCfg, exists := k.manager.teamConfigs[teamID]
+	backgroundCtx := ctx
+	if exists && teamCfg.APIKey != "" {
+		backgroundCtx = WithAPIKey(ctx, teamCfg.APIKey)
+	}
+	k.manager.mu.RUnlock()
 
 	now := time.Now()
 	newEndTime := now.Add(keepAliveDuration)
 	refreshThreshold := 10 * time.Minute
 
-	sandboxIDs, err := k.store.GetAllSandboxIDs(ctx, templateID)
+	apiKey, _ := GetAPIKeyFromContext(backgroundCtx)
+	if apiKey == "" {
+		apiKey = teamID
+	}
+	sandboxIDs, err := k.store.GetAllSandboxIDs(backgroundCtx, apiKey, templateID)
 	if err != nil {
 		zap.L().Error("failed to get sandbox IDs from pool",
+			zap.String("team_id", teamID),
 			zap.String("template_id", templateID),
 			zap.Error(err),
 		)
@@ -68,7 +90,7 @@ func (k *KeepAliveManager) refreshPool(ctx context.Context, templateID string, k
 	}
 
 	for _, sandboxID := range sandboxIDs {
-		_, endTime, err := k.store.GetSandboxTTL(ctx, sandboxID)
+		sandboxAPIKey, _, endTime, err := k.store.GetSandboxTTL(ctx, sandboxID)
 		if err != nil {
 			zap.L().Warn("failed to get sandbox TTL",
 				logger.WithSandboxID(sandboxID),
@@ -77,27 +99,43 @@ func (k *KeepAliveManager) refreshPool(ctx context.Context, templateID string, k
 			continue
 		}
 
+		expectedAPIKey, _ := GetAPIKeyFromContext(backgroundCtx)
+		if expectedAPIKey == "" {
+			expectedAPIKey = teamID
+		}
+		if sandboxAPIKey != expectedAPIKey {
+			zap.L().Warn("sandbox API key mismatch, skipping",
+				logger.WithSandboxID(sandboxID),
+				zap.String("expected_api_key", expectedAPIKey),
+				zap.String("actual_api_key", sandboxAPIKey),
+			)
+			continue
+		}
+		storeAPIKey := sandboxAPIKey
+
 		timeUntilExpiry := endTime.Sub(now)
 		if timeUntilExpiry < refreshThreshold {
-			if err := k.manager.ttlUpdater.UpdateSandboxTTL(ctx, sandboxID, newEndTime); err != nil {
+			if err := k.manager.ttlUpdater.UpdateSandboxTTL(backgroundCtx, sandboxID, newEndTime); err != nil {
 				errStr := err.Error()
 				if strings.Contains(errStr, "404") || strings.Contains(errStr, "not found") {
 					zap.L().Info("sandbox not found, removing from pool",
+						zap.String("team_id", teamID),
 						zap.String("template_id", templateID),
 						logger.WithSandboxID(sandboxID),
 					)
 				} else {
 					zap.L().Warn("failed to refresh warmup sandbox TTL",
+						zap.String("team_id", teamID),
 						zap.String("template_id", templateID),
 						logger.WithSandboxID(sandboxID),
 						zap.Error(err),
 					)
 				}
-				k.store.DeleteSandbox(ctx, templateID, sandboxID)
+				k.store.DeleteSandbox(backgroundCtx, storeAPIKey, templateID, sandboxID)
 				continue
 			}
 
-			if err := k.store.UpdateSandboxEndTime(ctx, templateID, sandboxID, newEndTime); err != nil {
+			if err := k.store.UpdateSandboxEndTime(backgroundCtx, storeAPIKey, templateID, sandboxID, newEndTime); err != nil {
 				zap.L().Warn("failed to update sandbox end time in store",
 					logger.WithSandboxID(sandboxID),
 					zap.Error(err),
@@ -107,12 +145,13 @@ func (k *KeepAliveManager) refreshPool(ctx context.Context, templateID string, k
 
 		if endTime.Before(now) {
 			zap.L().Info("warmup sandbox expired, removing from pool",
+				zap.String("team_id", teamID),
 				zap.String("template_id", templateID),
 				logger.WithSandboxID(sandboxID),
 			)
-			k.store.DeleteSandbox(ctx, templateID, sandboxID)
+			k.store.DeleteSandbox(backgroundCtx, storeAPIKey, templateID, sandboxID)
 		}
 	}
 
-	k.store.CleanExpiredSandboxes(ctx, templateID)
+	k.store.CleanExpiredSandboxes(backgroundCtx, apiKey, templateID)
 }
