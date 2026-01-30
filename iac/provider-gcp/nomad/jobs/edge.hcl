@@ -63,10 +63,11 @@ job "client-proxy" {
         NODE_ID = "${node.unique.id}"
         NODE_IP = "${attr.unique.network.ip-address}"
 
-        EDGE_PORT         = "3001"
-        EDGE_SECRET       = "local-token"
-        PROXY_PORT        = "3002"
-        ORCHESTRATOR_PORT = "9090"
+        EDGE_PORT              = "3001"
+        EDGE_SECRET             = "local-token"
+        PROXY_PORT              = "3002"
+        ORCHESTRATOR_PORT       = "9090"
+        ORCHESTRATOR_PROXY_PORT = "15007"
 
         SD_ORCHESTRATOR_PROVIDER         = "NOMAD"
         SD_ORCHESTRATOR_NOMAD_ENDPOINT   = "http://localhost:4646"

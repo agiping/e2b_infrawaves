@@ -9,6 +9,7 @@ type Config struct {
 	LokiURL                               string                 `env:"LOKI_URL,required"`
 	LokiUser                              string                 `env:"LOKI_USER"`
 	OrchestratorPort                      uint16                 `env:"ORCHESTRATOR_PORT"                         envDefault:"5008"`
+	OrchestratorProxyPort                 uint16                 `env:"ORCHESTRATOR_PROXY_PORT"                   envDefault:"5007"`
 	ProxyPort                             uint16                 `env:"PROXY_PORT"                                envDefault:"3002"`
 	SkipInitialOrchestratorReadinessCheck bool                   `env:"SKIP_INITIAL_ORCHESTRATOR_READINESS_CHECK"`
 	EdgeServiceDiscovery                  ServiceDiscoveryConfig `envPrefix:"SD_EDGE_"`
