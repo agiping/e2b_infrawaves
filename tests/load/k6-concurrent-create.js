@@ -57,7 +57,8 @@ export default function () {
                 readyDuration: 0,
                 totalDuration: Date.now() - totalStartTime,
                 success: false,
-                error: 'Create failed',
+                error: createRes.error || 'Create failed',
+                httpStatus: createRes.status || null,
                 timestamp: new Date().toISOString(),
             };
             console.log(`SANDBOX_RECORD:${JSON.stringify(failRecord)}`);
@@ -132,7 +133,7 @@ export default function () {
 function createSandbox() {
     const payload = JSON.stringify({
         templateID: TEMPLATE_ID,
-        timeout: 300,
+        timeout: 60,
     });
 
     const res = http.post(`${API_BASE_URL}/sandboxes`, payload, {
@@ -155,9 +156,23 @@ function createSandbox() {
         } catch (e) {
             console.error('Failed to parse sandbox response:', e);
         }
+    } else {
+        // 输出详细的错误信息用于调试
+        let errorMsg = `HTTP ${res.status}`;
+        try {
+            const errorBody = JSON.parse(res.body);
+            if (errorBody.message || errorBody.error) {
+                errorMsg += `: ${errorBody.message || errorBody.error}`;
+            } else {
+                errorMsg += `: ${res.body.substring(0, 200)}`;
+            }
+        } catch (e) {
+            errorMsg += `: ${res.body.substring(0, 200)}`;
+        }
+        console.error(`Create sandbox failed - ${errorMsg}`);
     }
 
-    return { success, sandboxId };
+    return { success, sandboxId, status: res.status, error: success ? null : `HTTP ${res.status}` };
 }
 
 function waitForSandboxReady(sandboxId, maxWaitMs = MAX_WAIT_TIME) {
@@ -263,10 +278,25 @@ function textSummary(data) {
     const failed = safeGet('sandboxes_failed', { count: 0 });
     const errors = safeGet('errors', { rate: 0 });
 
-    summary += `总创建数: ${created.count || 0}\n`;
+    // 总请求数 = 成功创建数 + 失败数
+    const totalRequests = (created.count || 0) + (failed.count || 0);
+    // 如果总请求数为0，使用配置的并发数
+    const actualTotal = totalRequests > 0 ? totalRequests : CONCURRENT_COUNT;
+
+    // 创建成功率 = 成功创建数 / 总请求数
+    const createSuccessRate = actualTotal > 0 ? ((created.count || 0) / actualTotal * 100).toFixed(2) : '0.00';
+    // 就绪成功率 = 成功就绪数 / 成功创建数（如果创建成功）
+    const readySuccessRate = created.count > 0 ? ((ready.count || 0) / created.count * 100).toFixed(2) : '0.00';
+    // 总体成功率 = 成功就绪数 / 总请求数
+    const overallSuccessRate = actualTotal > 0 ? ((ready.count || 0) / actualTotal * 100).toFixed(2) : '0.00';
+
+    summary += `总请求数: ${actualTotal}\n`;
+    summary += `成功创建数: ${created.count || 0}\n`;
     summary += `成功就绪数: ${ready.count || 0}\n`;
     summary += `失败数: ${failed.count || 0}\n`;
-    summary += `成功率: ${created.count > 0 ? ((ready.count / created.count) * 100).toFixed(2) : '0.00'}%\n`;
+    summary += `创建成功率: ${createSuccessRate}%\n`;
+    summary += `就绪成功率: ${readySuccessRate}% (基于成功创建的)\n`;
+    summary += `总体成功率: ${overallSuccessRate}% (就绪数/总请求数)\n`;
     summary += `错误率: ${((errors.rate || 0) * 100).toFixed(2)}%\n\n`;
 
     // 创建耗时统计
@@ -328,6 +358,14 @@ function textSummary(data) {
             summary += `  - P99: ${(totalDuration.max || 0).toFixed(2)}ms (使用最大值近似)\n`;
         }
         summary += '\n';
+    }
+
+    // 如果有失败，提示查看日志了解详细原因
+    if (failed.count > 0) {
+        summary += '提示: 有失败的请求，请查看日志文件了解详细错误信息。\n';
+        summary += '     日志文件位置: /tmp/e2b-load-test-results/k6-concurrent-create-*.log\n';
+        summary += '     可以运行: grep "Create sandbox failed" /tmp/e2b-load-test-results/k6-concurrent-create-*.log | head -20\n';
+        summary += '     或者查看: grep "SANDBOX_RECORD" /tmp/e2b-load-test-results/k6-concurrent-create-*.log | grep "success.*false"\n\n';
     }
 
     return summary;

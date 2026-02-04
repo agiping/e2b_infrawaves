@@ -73,18 +73,15 @@ profiler:
 build-and-upload:
 	$(eval COMMIT_SHA := $(shell git rev-parse --short HEAD))
 	$(eval EXPECTED_MIGRATION_TIMESTAMP := $(expectedMigration))
-	@echo "Building and pushing to Volcengine: $(VOLC_IMAGE_PREFIX)/api-domain:latest"
+	@echo "Building and pushing to Volcengine: $(VOLC_IMAGE_PREFIX)/api-domain:20260204"
 	@docker build \
-		--tag "$(VOLC_IMAGE_PREFIX)/api-domain:latest" \
-		--tag "$(VOLC_IMAGE_PREFIX)/api-domain:$(COMMIT_SHA)" \
+		--tag "$(VOLC_IMAGE_PREFIX)/api-domain:20260204" \
 		--build-arg COMMIT_SHA="$(COMMIT_SHA)" \
 		--build-arg EXPECTED_MIGRATION_TIMESTAMP="$(EXPECTED_MIGRATION_TIMESTAMP)" \
 		-f ./Dockerfile ..
 	@echo "Pushing image to Volcengine..."
-	@docker push "$(VOLC_IMAGE_PREFIX)/api-domain:latest"
-	@docker push "$(VOLC_IMAGE_PREFIX)/api-domain:$(COMMIT_SHA)"
+	@docker push "$(VOLC_IMAGE_PREFIX)/api-domain:20260204"
 
 .PHONY: test
 test:
 	go test -race -v ./...
-

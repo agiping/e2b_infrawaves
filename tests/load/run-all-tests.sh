@@ -2,9 +2,25 @@
 
 set -e
 
+# 解析命令行参数
+SCENARIO="${1:-all}"
+API_URL_ARG="${2:-}"
+API_KEY_ARG="${3:-}"
+
+# 如果提供了命令行参数，设置环境变量
+if [ -n "$API_URL_ARG" ]; then
+  export E2B_API_URL="$API_URL_ARG"
+  export API_BASE_URL="$API_URL_ARG"
+fi
+
+if [ -n "$API_KEY_ARG" ]; then
+  export E2B_API_KEY="$API_KEY_ARG"
+  export API_KEY="$API_KEY_ARG"
+fi
+
 . ./test-config.sh
 
-# 支持多种环境变量名
+# 支持多种环境变量名（命令行参数已通过环境变量设置，这里只是确保有默认值）
 API_BASE_URL="${E2B_API_URL:-${API_BASE_URL:-http://localhost:3000}}"
 API_KEY="${E2B_API_KEY:-${API_KEY:-}}"
 TEMPLATE_ID="${TEMPLATE_ID:-base}"
@@ -34,8 +50,6 @@ else
   echo "错误: 需要安装 k6"
   exit 1
 fi
-
-SCENARIO="${1:-all}"
 
 run_k6_concurrent_create() {
   echo ""
@@ -148,6 +162,69 @@ run_k6_stress_100_sandboxes() {
   fi
 }
 
+run_k6_multi_template_create() {
+  echo ""
+  echo ">>> 运行 k6 多模板并发创建 Sandbox 压测..."
+  # 从环境变量读取配置
+  CONCURRENT_COUNT="${CONCURRENT_COUNT:-${VUS:-128}}"
+  TEMPLATE_LIST="${TEMPLATE_LIST:-}"
+  TEMPLATE_LIST_FILE="${TEMPLATE_LIST_FILE:-}"
+  TEMPLATES_PER_TEST="${TEMPLATES_PER_TEST:-16}"
+  SANDBOXES_PER_TEMPLATE="${SANDBOXES_PER_TEMPLATE:-8}"
+  TOTAL_SANDBOXES=$((TEMPLATES_PER_TEST * SANDBOXES_PER_TEMPLATE))
+  echo "    场景: 从模板列表中随机选择${TEMPLATES_PER_TEST}个模板，每个模板创建${SANDBOXES_PER_TEMPLATE}个sandbox，总共${TOTAL_SANDBOXES}个"
+  if [ -z "$API_KEY" ]; then
+    echo "错误: 需要 E2B_API_KEY 或 API_KEY"
+    return 1
+  fi
+  if [ -z "$TEMPLATE_LIST" ] && [ -z "$TEMPLATE_LIST_FILE" ]; then
+    echo "错误: 需要 TEMPLATE_LIST 或 TEMPLATE_LIST_FILE 环境变量"
+    echo "方式1: TEMPLATE_LIST=\"base,python,nodejs,go\" ./run-all-tests.sh multi-template-create ..."
+    echo "方式2: TEMPLATE_LIST_FILE=\"./templates.txt\" ./run-all-tests.sh multi-template-create ..."
+    return 1
+  fi
+  if [ -n "$TEMPLATE_LIST_FILE" ]; then
+    if [ ! -f "$TEMPLATE_LIST_FILE" ]; then
+      echo "错误: 模板列表文件不存在: $TEMPLATE_LIST_FILE"
+      return 1
+    fi
+    echo "    模板列表文件: $TEMPLATE_LIST_FILE"
+  else
+    echo "    模板列表: $TEMPLATE_LIST"
+  fi
+  
+  # 构建环境变量参数
+  ENV_ARGS=(
+    --env "E2B_API_URL=$API_BASE_URL"
+    --env "API_BASE_URL=$API_BASE_URL"
+    --env "E2B_API_KEY=$API_KEY"
+    --env "API_KEY=$API_KEY"
+    --env "CONCURRENT_COUNT=$CONCURRENT_COUNT"
+    --env "VUS=$CONCURRENT_COUNT"
+    --env "MAX_RETRIES=${MAX_RETRIES:-0}"
+    --env "RETRY_DELAY_MS=${RETRY_DELAY_MS:-1000}"
+    --env "SANDBOX_TIMEOUT=${SANDBOX_TIMEOUT:-60}"
+    --env "HTTP_REQUEST_TIMEOUT=${HTTP_REQUEST_TIMEOUT:-120}"
+    --env "TEMPLATES_PER_TEST=${TEMPLATES_PER_TEST:-16}"
+    --env "SANDBOXES_PER_TEMPLATE=${SANDBOXES_PER_TEMPLATE:-8}"
+  )
+  
+  # 根据是否有文件来添加不同的环境变量
+  if [ -n "$TEMPLATE_LIST_FILE" ]; then
+    # 使用绝对路径，确保k6能找到文件
+    ABS_TEMPLATE_FILE="$(cd "$(dirname "$TEMPLATE_LIST_FILE")" && pwd)/$(basename "$TEMPLATE_LIST_FILE")"
+    ENV_ARGS+=(--env "TEMPLATE_LIST_FILE=$ABS_TEMPLATE_FILE")
+  else
+    ENV_ARGS+=(--env "TEMPLATE_LIST=$TEMPLATE_LIST")
+  fi
+  
+  if [ -f "./run-k6.sh" ]; then
+    ./run-k6.sh k6-concurrent-create-multi-template.js "${ENV_ARGS[@]}"
+  else
+    cat k6-concurrent-create-multi-template.js | k6 run - "${ENV_ARGS[@]}"
+  fi
+}
+
 case "$SCENARIO" in
   concurrent-create)
     if [ "$HAS_K6" = true ]; then
@@ -170,6 +247,14 @@ case "$SCENARIO" in
       run_k6_stress_100_sandboxes
     else
       echo "错误: 需要 k6 来运行流量压力测试"
+      exit 1
+    fi
+    ;;
+  multi-template-create)
+    if [ "$HAS_K6" = true ]; then
+      run_k6_multi_template_create
+    else
+      echo "错误: 需要 k6 来运行多模板并发创建测试"
       exit 1
     fi
     ;;
