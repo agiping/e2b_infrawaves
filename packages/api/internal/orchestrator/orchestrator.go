@@ -106,7 +106,8 @@ func New(
 		Timeout: nodeHealthCheckTimeout,
 	}
 
-	// Initialize both placement algorithms
+	placement.SetMaxStartingInstancesPerNode(config.APIMaxStartingInstancesPerNode)
+
 	leastBusyAlgorithm := &placement.LeastBusyAlgorithm{}
 	bestOfKAlgorithm := placement.NewBestOfK(getBestOfKConfig(ctx, featureFlags)).(*placement.BestOfK)
 

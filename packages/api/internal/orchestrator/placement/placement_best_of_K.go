@@ -2,10 +2,13 @@ package placement
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand"
+	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -113,22 +116,53 @@ func (b *BestOfK) excludeNode(err error) bool {
 		return false
 	}
 
+	errStr := err.Error()
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if strings.Contains(errStr, "context canceled") || strings.Contains(errStr, "context deadline exceeded") {
+		return false
+	}
+
 	return true
 }
 
 // chooseNode selects the best node for placing a VM with the given quota
-func (b *BestOfK) chooseNode(_ context.Context, nodes []*nodemanager.Node, excludedNodes map[string]struct{}, resources nodemanager.SandboxResources) (bestNode *nodemanager.Node, err error) {
-	// Fix the config, we want to dynamically update it
+func (b *BestOfK) chooseNode(ctx context.Context, nodes []*nodemanager.Node, excludedNodes map[string]struct{}, resources nodemanager.SandboxResources) (bestNode *nodemanager.Node, err error) {
 	config := b.getConfig()
 
-	// Filter eligible nodes
+	bestNode, err = b.findBestNode(nodes, config, excludedNodes, resources)
+	if err == nil {
+		return bestNode, nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("no node available: %w", ctx.Err())
+		case <-ticker.C:
+			bestNode, err = b.findBestNode(nodes, config, excludedNodes, resources)
+			if err == nil {
+				return bestNode, nil
+			}
+		}
+	}
+}
+
+// findBestNode finds the best node among eligible candidates
+func (b *BestOfK) findBestNode(nodes []*nodemanager.Node, config BestOfKConfig, excludedNodes map[string]struct{}, resources nodemanager.SandboxResources) (*nodemanager.Node, error) {
 	candidates := b.sample(nodes, config, excludedNodes, resources)
 
-	// Find the best node among candidates
 	bestScore := math.MaxFloat64
+	var bestNode *nodemanager.Node
 
 	for _, node := range candidates {
-		// Calculate score
 		score := b.Score(node, resources, config)
 
 		if score < bestScore {
@@ -186,7 +220,7 @@ func (b *BestOfK) sample(items []*nodemanager.Node, config BestOfKConfig, exclud
 
 		if config.TooManyStarting {
 			// To prevent overloading the node
-			if n.PlacementMetrics.InProgressCount() > maxStartingInstancesPerNode {
+			if n.PlacementMetrics.InProgressCount() >= maxStartingInstancesPerNode {
 				continue
 			}
 		}

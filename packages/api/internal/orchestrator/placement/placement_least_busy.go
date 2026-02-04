@@ -9,8 +9,6 @@ import (
 	"github.com/e2b-dev/infra/packages/api/internal/orchestrator/nodemanager"
 )
 
-const maxRetries = 3
-
 type LeastBusyAlgorithm struct{}
 
 var _ Algorithm = &LeastBusyAlgorithm{}
@@ -68,7 +66,7 @@ func (a *LeastBusyAlgorithm) findLeastBusyNode(clusterNodes []*nodemanager.Node,
 		}
 
 		// To prevent overloading the node
-		if node.PlacementMetrics.InProgressCount() > maxStartingInstancesPerNode {
+		if node.PlacementMetrics.InProgressCount() >= maxStartingInstancesPerNode {
 			continue
 		}
 

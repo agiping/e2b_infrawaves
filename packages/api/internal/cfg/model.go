@@ -31,6 +31,9 @@ type Config struct {
 	SupabaseJWTSecrets []string `env:"SUPABASE_JWT_SECRETS"`
 
 	TemplateManagerHost string `env:"TEMPLATE_MANAGER_HOST"`
+
+	// APIMaxStartingInstancesPerNode limits the number of sandboxes that can be in the "starting" state
+	APIMaxStartingInstancesPerNode int `env:"API_MAX_STARTING_INSTANCES_PER_NODE" envDefault:"20"`
 }
 
 func Parse() (Config, error) {
