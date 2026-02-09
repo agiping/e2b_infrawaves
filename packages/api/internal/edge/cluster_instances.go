@@ -2,8 +2,6 @@ package edge
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"sync"
@@ -25,6 +23,7 @@ type ClusterInstance struct {
 	ServiceInstanceID    string
 	ServiceVersion       string
 	ServiceVersionCommit string
+	ServiceHost          string // Direct IP address and port of the node (e.g., "192.168.1.1:9090")
 
 	roles  []infogrpc.ServiceInfoRole
 	status infogrpc.ServiceInfoStatus
@@ -43,13 +42,30 @@ func (c *Cluster) startSync() {
 func (c *Cluster) syncInstance(ctx context.Context, instance *ClusterInstance) {
 	grpc := c.GetGRPC(instance.ServiceInstanceID)
 
-	// we are taking service info directly from the instance to avoid timing delays in service discovery
 	reqCtx := metadata.NewOutgoingContext(ctx, grpc.Metadata)
 	info, err := grpc.Client.Info.ServiceInfo(reqCtx, &emptypb.Empty{})
 
 	err = utils.UnwrapGRPCError(err)
 	if err != nil {
-		zap.L().Error("Failed to get instance info", zap.Error(err), l.WithClusterID(c.ID), l.WithNodeID(instance.NodeID), l.WithServiceInstanceID(instance.ServiceInstanceID))
+		instance.mutex.RLock()
+		hasRoles := len(instance.roles) > 0
+		instance.mutex.RUnlock()
+
+		if hasRoles {
+			zap.L().Debug("Failed to get instance info via gRPC, preserving existing roles",
+				zap.Error(err),
+				l.WithClusterID(c.ID),
+				l.WithNodeID(instance.NodeID),
+				l.WithServiceInstanceID(instance.ServiceInstanceID),
+			)
+		} else {
+			zap.L().Error("Failed to get instance info via gRPC and no existing roles",
+				zap.Error(err),
+				l.WithClusterID(c.ID),
+				l.WithNodeID(instance.NodeID),
+				l.WithServiceInstanceID(instance.ServiceInstanceID),
+			)
+		}
 
 		return
 	}
@@ -89,27 +105,184 @@ type clusterSynchronizationStore struct {
 }
 
 func (d clusterSynchronizationStore) SourceList(ctx context.Context) ([]api.ClusterOrchestratorNode, error) {
-	// fetch cluster instances with use of service discovery
 	res, err := d.cluster.httpClient.V1ServiceDiscoveryGetOrchestratorsWithResponse(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get cluster instances from service discovery: %w", err)
+		poolItems := d.cluster.instances.Items()
+		if len(poolItems) == 0 {
+			zap.L().Warn("Service discovery request error and pool is empty, returning empty list",
+				l.WithClusterID(d.cluster.ID),
+				zap.Error(err),
+			)
+			return []api.ClusterOrchestratorNode{}, nil
+		}
+		zap.L().Warn("Service discovery request error, falling back to existing pool",
+			l.WithClusterID(d.cluster.ID),
+			zap.Error(err),
+			zap.Int("pool_size", len(poolItems)),
+		)
+		return d.fallbackToPoolItems(), nil
 	}
 
 	if res.StatusCode() != http.StatusOK {
-		return nil, fmt.Errorf("failed to get builders from api: %s", res.Status())
+		poolItems := d.cluster.instances.Items()
+		if len(poolItems) == 0 {
+			body := ""
+			if len(res.Body) > 0 {
+				maxLen := 512
+				if len(res.Body) < maxLen {
+					maxLen = len(res.Body)
+				}
+				body = string(res.Body[:maxLen])
+			}
+			zap.L().Warn("Service discovery request failed and pool is empty, returning empty list",
+				l.WithClusterID(d.cluster.ID),
+				zap.Int("status", res.StatusCode()),
+				zap.String("status_text", res.Status()),
+				zap.String("response_body", body),
+			)
+			return []api.ClusterOrchestratorNode{}, nil
+		}
+		body := ""
+		if len(res.Body) > 0 {
+			maxLen := 512
+			if len(res.Body) < maxLen {
+				maxLen = len(res.Body)
+			}
+			body = string(res.Body[:maxLen])
+		}
+		zap.L().Warn("Service discovery request failed, falling back to existing pool",
+			l.WithClusterID(d.cluster.ID),
+			zap.Int("status", res.StatusCode()),
+			zap.String("status_text", res.Status()),
+			zap.String("response_body", body),
+			zap.Int("pool_size", len(poolItems)),
+		)
+		return d.fallbackToPoolItems(), nil
 	}
 
 	if res.JSON200 == nil {
-		return nil, errors.New("request to get builders returned nil response")
+		poolItems := d.cluster.instances.Items()
+		if len(poolItems) == 0 {
+			body := ""
+			if len(res.Body) > 0 {
+				maxLen := 512
+				if len(res.Body) < maxLen {
+					maxLen = len(res.Body)
+				}
+				body = string(res.Body[:maxLen])
+			}
+			zap.L().Warn("Service discovery returned nil response and pool is empty, returning empty list",
+				l.WithClusterID(d.cluster.ID),
+				zap.String("response_body", body),
+			)
+			return []api.ClusterOrchestratorNode{}, nil
+		}
+		body := ""
+		if len(res.Body) > 0 {
+			maxLen := 512
+			if len(res.Body) < maxLen {
+				maxLen = len(res.Body)
+			}
+			body = string(res.Body[:maxLen])
+		}
+		zap.L().Warn("Service discovery returned nil response, falling back to existing pool",
+			l.WithClusterID(d.cluster.ID),
+			zap.String("response_body", body),
+			zap.Int("pool_size", len(poolItems)),
+		)
+		return d.fallbackToPoolItems(), nil
 	}
 
-	return *res.JSON200, nil
+	nodes := *res.JSON200
+
+	if len(nodes) > 0 {
+		poolItems := d.cluster.instances.Items()
+		for i := range nodes {
+			node := &nodes[i]
+
+			if node.ServiceHost == "" || len(node.Roles) == 0 {
+				for _, poolInstance := range poolItems {
+					if poolInstance.ServiceInstanceID == node.ServiceInstanceID {
+						poolInstance.mutex.RLock()
+						poolServiceHost := poolInstance.ServiceHost
+						poolRoles := poolInstance.roles
+						poolInstance.mutex.RUnlock()
+
+						if node.ServiceHost == "" && poolServiceHost != "" {
+							node.ServiceHost = poolServiceHost
+						}
+
+						if len(node.Roles) == 0 && len(poolRoles) > 0 {
+							httpRoles := make([]api.ClusterOrchestratorRole, 0, len(poolRoles))
+							for _, role := range poolRoles {
+								switch role {
+								case infogrpc.ServiceInfoRole_Orchestrator:
+									httpRoles = append(httpRoles, api.ClusterOrchestratorRoleOrchestrator)
+								case infogrpc.ServiceInfoRole_TemplateBuilder:
+									httpRoles = append(httpRoles, api.ClusterOrchestratorRoleTemplateBuilder)
+								}
+							}
+							node.Roles = httpRoles
+						}
+
+						break
+					}
+				}
+			}
+		}
+	}
+
+	return nodes, nil
+}
+
+func (d clusterSynchronizationStore) fallbackToPoolItems() []api.ClusterOrchestratorNode {
+	poolItems := d.cluster.instances.Items()
+	result := make([]api.ClusterOrchestratorNode, 0, len(poolItems))
+
+	for _, instance := range poolItems {
+		instance.mutex.RLock()
+		roles := instance.roles
+		status := instance.status
+		instance.mutex.RUnlock()
+
+		httpRoles := make([]api.ClusterOrchestratorRole, 0, len(roles))
+		for _, role := range roles {
+			switch role {
+			case infogrpc.ServiceInfoRole_Orchestrator:
+				httpRoles = append(httpRoles, api.ClusterOrchestratorRoleOrchestrator)
+			case infogrpc.ServiceInfoRole_TemplateBuilder:
+				httpRoles = append(httpRoles, api.ClusterOrchestratorRoleTemplateBuilder)
+			}
+		}
+
+		var httpStatus api.ClusterNodeStatus
+		switch status {
+		case infogrpc.ServiceInfoStatus_Healthy:
+			httpStatus = api.Healthy
+		case infogrpc.ServiceInfoStatus_Draining:
+			httpStatus = api.Draining
+		case infogrpc.ServiceInfoStatus_Unhealthy:
+			httpStatus = api.Unhealthy
+		default:
+			httpStatus = api.Unhealthy
+		}
+
+		result = append(result, api.ClusterOrchestratorNode{
+			NodeID:               instance.NodeID,
+			ServiceInstanceID:    instance.ServiceInstanceID,
+			ServiceVersion:       instance.ServiceVersion,
+			ServiceVersionCommit: instance.ServiceVersionCommit,
+			ServiceHost:          instance.ServiceHost,
+			ServiceStatus:        httpStatus,
+			Roles:                httpRoles,
+		})
+	}
+
+	return result
 }
 
 func (d clusterSynchronizationStore) SourceExists(_ context.Context, s []api.ClusterOrchestratorNode, p *ClusterInstance) bool {
 	for _, item := range s {
-		// With comparing service instance ID we ensure when orchestrator on same node and node ID is still same
-		// we will properly clean up old instance and later register as new one
 		if item.ServiceInstanceID == p.ServiceInstanceID {
 			return true
 		}
@@ -134,7 +307,20 @@ func (d clusterSynchronizationStore) PoolExists(_ context.Context, s api.Cluster
 }
 
 func (d clusterSynchronizationStore) PoolInsert(_ context.Context, item api.ClusterOrchestratorNode) {
-	zap.L().Info("Adding instance into cluster pool", l.WithClusterID(d.cluster.ID), l.WithNodeID(item.NodeID), l.WithServiceInstanceID(item.ServiceInstanceID))
+	serviceHost := item.ServiceHost
+	if serviceHost == "" {
+		serviceHost = "<empty>"
+	}
+	zap.L().Info("Adding instance into cluster pool",
+		l.WithClusterID(d.cluster.ID),
+		l.WithNodeID(item.NodeID),
+		l.WithServiceInstanceID(item.ServiceInstanceID),
+		zap.String("service_host", serviceHost),
+		zap.Strings("roles", convertRolesToStrings(item.Roles)),
+	)
+
+	roles := convertHTTPRolesToGRPCRoles(item.Roles)
+	status := convertHTTPStatusToGRPCStatus(item.ServiceStatus)
 
 	instance := &ClusterInstance{
 		NodeID: item.NodeID,
@@ -142,15 +328,54 @@ func (d clusterSynchronizationStore) PoolInsert(_ context.Context, item api.Clus
 		ServiceInstanceID:    item.ServiceInstanceID,
 		ServiceVersion:       item.ServiceVersion,
 		ServiceVersionCommit: item.ServiceVersionCommit,
+		ServiceHost:          item.ServiceHost,
 
-		// initial values before first sync
-		status: infogrpc.ServiceInfoStatus_Unhealthy,
-		roles:  make([]infogrpc.ServiceInfoRole, 0),
+		status: status,
+		roles:  roles,
 
 		mutex: sync.RWMutex{},
 	}
 
 	d.cluster.instances.Insert(item.NodeID, instance)
+}
+
+func convertRolesToStrings(roles []api.ClusterOrchestratorRole) []string {
+	result := make([]string, len(roles))
+	for i, role := range roles {
+		result[i] = string(role)
+	}
+	return result
+}
+
+// convertHTTPRolesToGRPCRoles converts HTTP API roles to gRPC ServiceInfoRole
+func convertHTTPRolesToGRPCRoles(httpRoles []api.ClusterOrchestratorRole) []infogrpc.ServiceInfoRole {
+	grpcRoles := make([]infogrpc.ServiceInfoRole, 0, len(httpRoles))
+	for _, role := range httpRoles {
+		switch role {
+		case api.ClusterOrchestratorRoleOrchestrator:
+			grpcRoles = append(grpcRoles, infogrpc.ServiceInfoRole_Orchestrator)
+		case api.ClusterOrchestratorRoleTemplateBuilder:
+			grpcRoles = append(grpcRoles, infogrpc.ServiceInfoRole_TemplateBuilder)
+		default:
+			zap.L().Warn("Unknown HTTP orchestrator role", zap.String("role", string(role)))
+		}
+	}
+	return grpcRoles
+}
+
+// convertHTTPStatusToGRPCStatus converts HTTP API status to gRPC ServiceInfoStatus
+func convertHTTPStatusToGRPCStatus(httpStatus api.ClusterNodeStatus) infogrpc.ServiceInfoStatus {
+	switch httpStatus {
+	case api.Healthy:
+		return infogrpc.ServiceInfoStatus_Healthy
+	case api.Draining:
+		return infogrpc.ServiceInfoStatus_Draining
+	case api.Unhealthy:
+		return infogrpc.ServiceInfoStatus_Unhealthy
+	default:
+		zap.L().Warn("Unknown HTTP orchestrator status", zap.String("status", string(httpStatus)))
+		return infogrpc.ServiceInfoStatus_Unhealthy
+	}
 }
 
 func (d clusterSynchronizationStore) PoolUpdate(ctx context.Context, instance *ClusterInstance) {

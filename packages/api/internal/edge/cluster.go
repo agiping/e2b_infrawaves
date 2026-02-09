@@ -33,6 +33,10 @@ type Cluster struct {
 	instances       *smap.Map[*ClusterInstance]
 	synchronization *synchronization.Synchronize[api.ClusterOrchestratorNode, *ClusterInstance]
 	SandboxDomain   *string
+
+	tel         *telemetry.Client
+	secret      string
+	endpointTLS bool
 }
 
 type ClusterGRPC struct {
@@ -90,6 +94,10 @@ func NewCluster(tel *telemetry.Client, endpoint string, endpointTLS bool, secret
 		instances:  smap.New[*ClusterInstance](),
 		httpClient: httpClient,
 		grpcClient: grpcClient,
+
+		tel:         tel,
+		secret:      secret,
+		endpointTLS: endpointTLS,
 	}
 
 	store := clusterSynchronizationStore{cluster: c}
@@ -163,6 +171,27 @@ func (c *Cluster) GetAvailableTemplateBuilder(ctx context.Context) (*ClusterInst
 
 func (c *Cluster) GetGRPC(serviceInstanceID string) *ClusterGRPC {
 	return &ClusterGRPC{c.grpcClient, metadata.New(map[string]string{consts.EdgeRpcServiceInstanceIDHeader: serviceInstanceID})}
+}
+
+func (c *Cluster) GetGRPCWithFallback(serviceInstanceID string, nodeID string) (*ClusterGRPC, error) {
+	instance, found := c.instances.Get(nodeID)
+	if !found {
+		return c.GetGRPC(serviceInstanceID), nil
+	}
+
+	if instance.ServiceHost == "" {
+		return c.GetGRPC(serviceInstanceID), nil
+	}
+
+	directEndpoint := instance.ServiceHost
+
+	grpcAuthorization := clientAuthorization{secret: c.secret, tls: c.endpointTLS}
+	directGRPCClient, err := createClusterClient(c.tel, grpcAuthorization, directEndpoint, c.endpointTLS)
+	if err != nil {
+		return c.GetGRPC(serviceInstanceID), nil
+	}
+
+	return &ClusterGRPC{directGRPCClient, metadata.New(map[string]string{consts.EdgeRpcServiceInstanceIDHeader: serviceInstanceID})}, nil
 }
 
 func (c *Cluster) GetHTTP(nodeID string) *ClusterHTTP {

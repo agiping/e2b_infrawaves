@@ -149,7 +149,10 @@ func (tm *TemplateManager) GetClusterBuildClient(clusterID uuid.UUID, nodeID str
 		return nil, fmt.Errorf("failed to get builder by id '%s': %w", nodeID, err)
 	}
 
-	grpc := cluster.GetGRPC(instance.ServiceInstanceID)
+	grpc, err := cluster.GetGRPCWithFallback(instance.ServiceInstanceID, instance.NodeID)
+	if err != nil {
+		grpc = cluster.GetGRPC(instance.ServiceInstanceID)
+	}
 	http := cluster.GetHTTP(instance.NodeID)
 
 	logProviders := []buildlogs.Provider{
@@ -173,9 +176,6 @@ func (tm *TemplateManager) DeleteBuild(ctx context.Context, buildID uuid.UUID, t
 
 	client, err := tm.GetClusterBuildClient(clusterID, nodeID)
 	if err != nil {
-		// nodeID can be an orchestrator ID, if the build corresponds to a snapshot.
-		// We may want to improve this later by adding the Delete method to Orchestrator as well.
-		// This way we can remove the build (snapshot) from cache as well
 		nodeID, err = tm.GetAvailableBuildClient(ctx, clusterID)
 		if err != nil {
 			return fmt.Errorf("failed to get any available node in the cluster: %w", err)
@@ -223,7 +223,6 @@ func (tm *TemplateManager) GetStatus(ctx context.Context, buildID uuid.UUID, tem
 
 	reqCtx := metadata.NewOutgoingContext(ctx, cli.GRPC.Metadata)
 
-	// error unwrapping is done in the caller
 	return cli.GRPC.Client.Template.TemplateBuildStatus(
 		reqCtx,
 		&templatemanagergrpc.TemplateStatusRequest{
