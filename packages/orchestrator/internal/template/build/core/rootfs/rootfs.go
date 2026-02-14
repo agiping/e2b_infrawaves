@@ -29,7 +29,7 @@ var tracer = otel.Tracer("github.com/e2b-dev/infra/packages/orchestrator/interna
 
 const (
 	// Max size of the rootfs file in MB.
-	maxRootfsSize = 25000 << constants.ToMBShift
+	maxRootfsSize = 100000 << constants.ToMBShift
 
 	BusyBoxPath     = "usr/bin/busybox"
 	BusyBoxInitPath = "usr/bin/init"
