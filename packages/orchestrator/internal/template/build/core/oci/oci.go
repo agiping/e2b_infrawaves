@@ -407,6 +407,8 @@ func extractLayerWithRetry(
 
 		err = archive.Untar(rc, layerPath, &archive.TarOptions{
 			IgnoreChownErrors: true,
+			// 显式指定使用 OverlayFS 兼容的 Whiteout 格式
+			WhiteoutFormat: archive.OverlayWhiteoutFormat,
 		})
 		if err != nil {
 			// Check if it's an EOF error which might be recoverable
